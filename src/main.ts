@@ -5,6 +5,8 @@ import { buildRobot } from './robot'
 import { Sim } from './sim'
 import { Dock, Terminal } from './ui'
 import { parseProgram } from './program'
+import { loadCadFile } from './cad'
+import { mountOnboarding } from './onboarding'
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id)
@@ -56,8 +58,11 @@ scene.add(world)
 world.add(buildField())
 
 const robot = buildRobot()
-robot.root.position.set(1.6, 0, FIELD.width / 2)
-world.add(robot.root)
+/** transform parent: holds the kitbot stand-in or the uploaded CAD */
+const chassis = new THREE.Group()
+chassis.position.set(1.6, 0, FIELD.width / 2)
+chassis.add(robot.root)
+world.add(chassis)
 
 // ── blueprint mode ───────────────────────────────────
 const blueprintMaterial = new THREE.MeshBasicMaterial({ color: 0xf3f2ee })
@@ -90,7 +95,13 @@ const terminal = new Terminal(el('log'))
 
 function focusMotor(canId: number): void {
   const anchor = robot.anchors.get(canId)
-  if (!anchor) return
+  if (!anchor) {
+    const centre = new THREE.Vector3()
+    chassis.getWorldPosition(centre)
+    controls.target.copy(centre).setY(0.45)
+    camera.position.copy(centre).add(new THREE.Vector3(1.6, 1.2, 1.6))
+    return
+  }
   const target = new THREE.Vector3()
   anchor.getWorldPosition(target)
   controls.target.copy(target)
@@ -213,7 +224,7 @@ async function initRepo(): Promise<void> {
     })
     picker.append(fileGroup)
     picker.addEventListener('change', () => void selectFromPicker())
-    await selectFromPicker()
+    terminal.line('pick a file from your repo above, or upload your own code and CAD in setup', 'info')
   } catch (error) {
     terminal.line(`repo unavailable (${String(error)}) — running the built-in demo`, 'info')
     applySource(DEMO_PROGRAM, 'built-in demo', true)
@@ -230,9 +241,9 @@ function isTyping(): boolean {
 
 function resetAll(): void {
   sim.reset()
-  robot.root.position.set(1.6, 0, FIELD.width / 2)
+  chassis.position.set(1.6, 0, FIELD.width / 2)
   heading = 0
-  robot.root.rotation.y = 0
+  chassis.rotation.y = 0
   terminal.line('simulation reset — motors cooled to 22 °C', 'info')
 }
 
@@ -281,6 +292,7 @@ codeEl.addEventListener('keydown', (event) => {
 })
 
 // ── loop ─────────────────────────────────────────────
+let ready = false
 let heading = 0
 let accumulator = 0
 let uiAccumulator = 0
@@ -289,6 +301,15 @@ const clock = new THREE.Clock()
 
 function animate(): void {
   const dt = Math.min(0.05, clock.getDelta())
+
+  // nothing runs until setup is satisfied: code loaded and a robot chosen
+  if (!ready) {
+    controls.update()
+    renderer.render(scene, camera)
+    requestAnimationFrame(animate)
+    return
+  }
+
   const typing = isTyping()
 
   const forward = typing
@@ -319,10 +340,10 @@ function animate(): void {
   const omega = ((right - left) * maxSpeed) / 0.72
   heading += omega * dt
 
-  const position = robot.root.position
+  const position = chassis.position
   position.x = THREE.MathUtils.clamp(position.x + Math.cos(heading) * speed * dt, 0.6, FIELD.length - 0.6)
   position.z = THREE.MathUtils.clamp(position.z + Math.sin(heading) * speed * dt, 0.6, FIELD.width - 0.6)
-  robot.root.rotation.y = -heading
+  chassis.rotation.y = -heading
 
   for (const drum of robot.drums) {
     const motor = sim.motors.get(drum.canId)
@@ -355,7 +376,39 @@ window.addEventListener('resize', () => {
 // ── boot ─────────────────────────────────────────────
 terminal.line('frc-digital-twin v0.2 — REBUILT (2026) field + your repo', 'io')
 terminal.line('field 8.07 × 16.54 m · 2 HUB · 4 BUMP · 4 TRENCH · 2 TOWER · 10 AprilTags shown', 'io')
-terminal.line('source: github.com/Ya0mqZhao/robotics — pick a file above to load its motors', 'info')
 terminal.line('WASD drive · SPACE shooter · E indexer/intake · Q climb · J jam · B blueprint · R reset', 'info')
 void initRepo()
 animate()
+
+// ── start-up: code + a robot are required before anything runs ──
+let uploaded: THREE.Group | null = null
+
+mountOnboarding({
+  onCode: (source, label) => {
+    applySource(source, label, true)
+    return sim.motors.size
+  },
+  onCad: async (file) => {
+    const result = await loadCadFile(file)
+    if (uploaded) chassis.remove(uploaded)
+    uploaded = result.group
+    chassis.add(uploaded)
+    robot.root.visible = false
+    terminal.line(
+      `cad: ${result.name} — ${result.triangles.toLocaleString()} triangles, ${result.size.x.toFixed(2)} × ${result.size.z.toFixed(2)} × ${result.size.y.toFixed(2)} m`,
+      'info',
+    )
+  },
+  onKitbot: () => {
+    if (uploaded) {
+      chassis.remove(uploaded)
+      uploaded = null
+    }
+    robot.root.visible = true
+    terminal.line('cad: kitbot stand-in — jam, collision and climb verdicts are illustrative only', 'info')
+  },
+  onReady: () => {
+    ready = true
+    terminal.line('session started — WASD to drive', 'info')
+  },
+})
