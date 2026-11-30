@@ -96,16 +96,21 @@ const terminal = new Terminal(el('log'))
 function focusMotor(canId: number): void {
   const anchor = robot.anchors.get(canId)
   if (!anchor) {
-    const centre = new THREE.Vector3()
-    chassis.getWorldPosition(centre)
-    controls.target.copy(centre).setY(0.45)
-    camera.position.copy(centre).add(new THREE.Vector3(1.6, 1.2, 1.6))
+    frameRobot()
     return
   }
   const target = new THREE.Vector3()
   anchor.getWorldPosition(target)
   controls.target.copy(target)
   camera.position.copy(target).add(new THREE.Vector3(0.9, 0.7, 0.9))
+}
+
+/** puts the robot in shot, so an uploaded model is not off-camera */
+function frameRobot(): void {
+  const centre = new THREE.Vector3()
+  chassis.getWorldPosition(centre)
+  controls.target.copy(centre).setY(0.45)
+  camera.position.copy(centre).add(new THREE.Vector3(1.9, 1.5, 1.9))
 }
 
 const dock = new Dock(
@@ -394,6 +399,7 @@ mountOnboarding({
     uploaded = result.group
     chassis.add(uploaded)
     robot.root.visible = false
+    frameRobot()
     terminal.line(
       `cad: ${result.name} — ${result.triangles.toLocaleString()} triangles, ${result.size.x.toFixed(2)} × ${result.size.z.toFixed(2)} × ${result.size.y.toFixed(2)} m`,
       'info',
@@ -409,6 +415,7 @@ mountOnboarding({
   },
   onReady: () => {
     ready = true
+    frameRobot()
     terminal.line('session started — WASD to drive', 'info')
   },
 })
