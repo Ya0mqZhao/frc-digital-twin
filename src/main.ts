@@ -7,6 +7,7 @@ import { Dock, Terminal } from './ui'
 import { parseProgram } from './program'
 import { loadCadFile } from './cad'
 import { mountOnboarding } from './onboarding'
+import { GamepadReader } from './gamepad'
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id)
@@ -92,6 +93,8 @@ const codeEl = el<HTMLTextAreaElement>('code')
 const picker = el<HTMLSelectElement>('repo-file')
 const modeEl = el('mode-label')
 const terminal = new Terminal(el('log'))
+const gamepad = new GamepadReader()
+gamepad.onChange = (message) => terminal.line(message, 'info')
 
 function focusMotor(canId: number): void {
   const anchor = robot.anchors.get(canId)
@@ -317,18 +320,31 @@ function animate(): void {
 
   const typing = isTyping()
 
-  const forward = typing
-    ? 0
-    : (keys.has('w') || keys.has('arrowup') ? 1 : 0) - (keys.has('s') || keys.has('arrowdown') ? 1 : 0)
-  const turn = typing
-    ? 0
-    : (keys.has('a') || keys.has('arrowleft') ? 1 : 0) - (keys.has('d') || keys.has('arrowright') ? 1 : 0)
+  const keyboardForward =
+    (keys.has('w') || keys.has('arrowup') ? 1 : 0) - (keys.has('s') || keys.has('arrowdown') ? 1 : 0)
+  const keyboardTurn =
+    (keys.has('a') || keys.has('arrowleft') ? 1 : 0) - (keys.has('d') || keys.has('arrowright') ? 1 : 0)
+  const pad = gamepad.poll()
+  const held = typing ? 0 : 1
+
+  const forward = held * THREE.MathUtils.clamp(keyboardForward + pad.throttle, -1, 1)
+  const turn = held * THREE.MathUtils.clamp(keyboardTurn + pad.turn, -1, 1)
 
   sim.inputs.fwd = forward
   sim.inputs.turn = turn
-  sim.inputs.shoot = !typing && keys.has(' ')
-  sim.inputs.aux = !typing && keys.has('e')
-  sim.inputs.climb = !typing && keys.has('q')
+  sim.inputs.shoot = !typing && (keys.has(' ') || pad.shoot)
+  sim.inputs.aux = !typing && (keys.has('e') || pad.aux)
+  sim.inputs.climb = !typing && (keys.has('q') || pad.climb)
+
+  if (!typing && pad.jamPressed) {
+    const jammed = sim.toggleJam()
+    terminal.line(
+      jammed ? 'jammed the shooter — a FUEL is wedged against the flywheel' : 'shooter cleared',
+      'info',
+    )
+  }
+  if (!typing && pad.blueprintPressed) toggleBlueprint()
+  if (!typing && pad.resetPressed) resetAll()
 
   accumulator += dt
   let steps = 0
@@ -382,6 +398,7 @@ window.addEventListener('resize', () => {
 terminal.line('frc-digital-twin v0.2 — REBUILT (2026) field + your repo', 'io')
 terminal.line('field 8.07 × 16.54 m · 2 HUB · 4 BUMP · 4 TRENCH · 2 TOWER · 10 AprilTags shown', 'io')
 terminal.line('WASD drive · SPACE shooter · E indexer/intake · Q climb · J jam · B blueprint · R reset', 'info')
+terminal.line('gamepad: plug one in and press a button — left stick drives, A shooter, B intake, Y climb, X jam, LB blueprint, RB reset', 'info')
 void initRepo()
 animate()
 
