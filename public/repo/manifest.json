@@ -1,0 +1,36 @@
+{
+  "source": "https://github.com/Ya0mqZhao/robotics",
+  "bundles": [
+    {
+      "label": "2026 kitbot — whole robot (shooter + indexer + intake)",
+      "paths": [
+        "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/kitbot/shooter.java",
+        "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/kitbot/indexer.java",
+        "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/kitbot/intake-wosensor.java"
+      ]
+    },
+    {
+      "label": "2026 kitbot — shooter only",
+      "paths": ["https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/kitbot/shooter.java"]
+    },
+    {
+      "label": "2026 launcher (VictorSPX pair)",
+      "paths": ["https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/launcher/launcher.java"]
+    }
+  ],
+  "files": [
+    { "path": "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/kitbot/shooter.java", "label": "2026/kitbot/shooter.java" },
+    { "path": "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/kitbot/indexer.java", "label": "2026/kitbot/indexer.java" },
+    { "path": "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/kitbot/intake-wosensor.java", "label": "2026/kitbot/intake-wosensor.java" },
+    { "path": "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/kitbot/intake-wsensor.java", "label": "2026/kitbot/intake-wsensor.java" },
+    { "path": "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/kitbot/group-shooter.java", "label": "2026/kitbot/group-shooter.java" },
+    { "path": "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/kitbot/robot.java", "label": "2026/kitbot/robot.java" },
+    { "path": "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/launcher/launcher.java", "label": "2026/launcher/launcher.java" },
+    { "path": "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/launcher/robot.java", "label": "2026/launcher/robot.java" },
+    { "path": "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2026/idk.java", "label": "2026/idk.java" },
+    { "path": "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/drive/2025.java", "label": "drive/2025.java" },
+    { "path": "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/drive/2024.java", "label": "drive/2024.java" },
+    { "path": "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/2025/idea.java", "label": "2025/idea.java" },
+    { "path": "https://raw.githubusercontent.com/Ya0mqZhao/robotics/main/xrp/funsies/drivetrain.java", "label": "xrp/funsies/drivetrain.java" }
+  ]
+}

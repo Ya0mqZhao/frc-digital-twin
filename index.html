@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FRC Digital Twin — REBUILT (2026)</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+
+    <header class="brand">
+      <h1>FRC Digital Twin</h1>
+      <p>REBUILT (2026) · dimension-derived field · unofficial prototype</p>
+    </header>
+
+    <section class="dock" id="dock">
+      <button class="dock-pill" id="dock-toggle" aria-expanded="false" aria-controls="dock-panel">
+        <span class="dot idle" id="dock-dot"></span>
+        <span id="dock-label">motors</span>
+      </button>
+      <div class="dock-panel" id="dock-panel" hidden>
+        <div class="dock-head">
+          <span>MOTOR REGISTRY</span>
+          <input id="dock-search" type="search" placeholder="filter" aria-label="Filter motors" />
+        </div>
+        <div class="dock-list" id="dock-list"></div>
+        <div class="dock-foot" id="dock-foot"></div>
+      </div>
+    </section>
+
+    <section class="panel code-panel">
+      <div class="panel-head">
+        <span>robot program</span>
+        <select id="repo-file" aria-label="Load a file from your GitHub repo"></select>
+        <button id="apply" class="btn">Apply &amp; Run</button>
+      </div>
+      <textarea id="code" spellcheck="false" aria-label="Robot program source"></textarea>
+    </section>
+
+    <section class="panel terminal">
+      <div class="panel-head">
+        <span>terminal</span>
+        <span class="muted" id="mode-label">disabled</span>
+        <button id="clear" class="btn">clear</button>
+      </div>
+      <div class="log" id="log"></div>
+    </section>
+
+    <footer class="hints">
+      <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> drive ·
+      <kbd>space</kbd> shooter · <kbd>E</kbd> indexer/intake · <kbd>Q</kbd> climb · <kbd>J</kbd> jam ·
+      <kbd>B</kbd> blueprint · <kbd>R</kbd> reset
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
