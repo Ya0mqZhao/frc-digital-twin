@@ -1,10 +1,11 @@
-import type { DeclaredMotor, Program } from './program'
+import type { Channel, DeclaredMotor } from './program'
 
-export type Severity = 'info' | 'warning' | 'broken' | 'critical'
+export type Severity = 'info' | 'advisory' | 'destructive' | 'match_loss'
 
 export interface DiagnosticEvent {
-  key: string
+  id: number
   t: number
+  rule: string
   severity: Severity
   subject: string
   headline: string
@@ -15,252 +16,249 @@ export interface DiagnosticEvent {
 export interface MotorState {
   canId: number
   label: string
+  subsystem: string
   controller: string
+  model: string
+  channel: Channel
+  freeRpm: number
+  stallA: number
+  ratedA: number
+  limitA: number | null
+  targetRpm: number
   duty: number
   rpm: number
   current: number
   temp: number
-  /** 0..1, 1 = at the model's stall threshold */
-  stall: number
+  jammed: boolean
+  stallSec: number
   status: 'idle' | 'ok' | 'warn' | 'fault'
-  blocked: boolean
 }
 
-export interface Inputs {
-  throttle: number
-  strafe: number
-  shooter: boolean
-  intake: boolean
-  climb: boolean
-  jam: boolean
+interface MotorModel {
+  model: string
+  freeRpm: number
+  stallA: number
+  ratedA: number
 }
 
-export const BREAKER_A = 120
-/** A stalled Kraken X60 pulls ~366 A at 12 V; 18.75 % duty keeps the mean under 120 A. */
-export const HEAT_AT_STALL = 18.75
-const AMBIENT = 24
-const WARN_TEMP = 70
-const FAULT_TEMP = 95
-const MOTOR_CAN_IDS = new Set([1, 2, 3, 4, 14, 15, 20])
+const MODELS: Record<string, MotorModel> = {
+  'SPARK MAX': { model: 'NEO', freeRpm: 5676, stallA: 105, ratedA: 60 },
+  'SPARK FLEX': { model: 'NEO Vortex', freeRpm: 6784, stallA: 211, ratedA: 60 },
+  'TALON FX': { model: 'Kraken X60', freeRpm: 6000, stallA: 366, ratedA: 60 },
+  'TALON SRX': { model: 'Falcon 500', freeRpm: 6380, stallA: 257, ratedA: 60 },
+  'VICTOR SPX': { model: '775pro', freeRpm: 18730, stallA: 134, ratedA: 40 },
+}
 
-export class Simulation {
-  private motors: MotorState[] = []
-  private program: Program | null = null
-  private emitted = new Set<string>()
-  private events: DiagnosticEvent[] = []
-  private battery = 12.6
-  private time = 0
-  private jamTimer = 0
-  private brownoutTimer = 0
-  private jamLatched = false
+const TEMP_LIMIT = 100
+const TEMP_AMBIENT = 22
+/** Degrees per second at full stall, scaled by I² so every motor heats realistically. */
+const HEAT_AT_STALL = 18.75
+const COOL_GAIN = 0.08
 
-  load(program: Program): DiagnosticEvent[] {
-    this.program = program
-    this.emitted.clear()
-    this.events = []
-    this.battery = 12.6
-    this.time = 0
-    this.jamTimer = 0
-    this.brownoutTimer = 0
-    this.jamLatched = false
+export class Sim {
+  motors = new Map<number, MotorState>()
+  t = 0
+  batteryV = 12.6
+  totalA = 0
+  targetRpm = 3000
+  inputs = { fwd: 0, turn: 0, shoot: false, aux: false, climb: false }
+  events: DiagnosticEvent[] = []
+  onEvent: ((event: DiagnosticEvent) => void) | null = null
 
-    this.motors = program.motors.map((motor: DeclaredMotor) => ({
-      canId: motor.canId,
-      label: motor.label,
-      controller: motor.controller,
-      duty: 0,
-      rpm: 0,
-      current: 0,
-      temp: AMBIENT,
-      stall: 0,
-      status: 'idle',
-      blocked: false,
-    }))
+  private cooldown = new Map<string, number>()
+  private nextId = 1
+  private mainBreakerSec = 0
+  private brownoutSec = 0
 
-    for (const collision of program.collisions) {
-      this.emit({
-        key: `can:${collision.bus}:${collision.canId}`,
-        severity: 'critical',
-        subject: `CAN ${collision.canId} on ${collision.bus}`,
-        headline: 'two devices answer the same CAN id — on hardware, the bus arbitrates and one device silently ignores every command',
-        detail: [
-          `${collision.a}`,
-          `${collision.b}`,
-          'the vendor's device ID is written in flash: re-flash one of them to a free id and restart the roboRIO',
-        ],
+  load(motors: DeclaredMotor[], targetRpm: number): void {
+    this.targetRpm = targetRpm
+    const next = new Map<number, MotorState>()
+    for (const m of motors) {
+      const model = MODELS[m.controller] ?? MODELS['TALON FX']
+      const prev = this.motors.get(m.canId)
+      next.set(m.canId, {
+        canId: m.canId,
+        label: m.label,
+        subsystem: m.subsystem,
+        controller: m.controller,
+        model: model.model,
+        channel: m.channel,
+        freeRpm: model.freeRpm,
+        stallA: model.stallA,
+        ratedA: model.ratedA,
+        limitA: m.limitA,
+        targetRpm: m.targetRpm,
+        duty: prev?.duty ?? 0,
+        rpm: prev?.rpm ?? 0,
+        current: prev?.current ?? 0,
+        temp: prev?.temp ?? TEMP_AMBIENT,
+        jammed: prev?.jammed ?? false,
+        stallSec: 0,
+        status: 'idle',
       })
     }
+    this.motors = next
+  }
 
-    const unmodelled = program.motors.filter((m: DeclaredMotor) => !MOTOR_CAN_IDS.has(m.canId))
-    if (unmodelled.length > 0) {
-      this.emit({
-        key: 'unmodelled',
-        severity: 'info',
-        subject: 'model coverage',
-        headline: `${unmodelled.length} declared motors have no part in the 3D robot, so they are simulated as free-spinning loads`,
-        detail: unmodelled.map((m: DeclaredMotor) => `#${m.canId} ${m.label} — ${m.controller}${m.limitA === null ? ', no stator limit' : `, ${m.limitA} A limit`}`),
-      })
+  reset(): void {
+    this.t = 0
+    this.mainBreakerSec = 0
+    this.brownoutSec = 0
+    this.cooldown.clear()
+    for (const m of this.motors.values()) {
+      m.duty = 0
+      m.rpm = 0
+      m.current = 0
+      m.temp = TEMP_AMBIENT
+      m.jammed = false
+      m.stallSec = 0
+      m.status = 'idle'
+    }
+  }
+
+  toggleJam(): boolean {
+    const shooters = [...this.motors.values()].filter((m) => m.channel === 'shoot')
+    const targets = shooters.length > 0 ? shooters : [...this.motors.values()]
+    if (targets.length === 0) return false
+    const jam = !targets[0].jammed
+    for (const m of targets) m.jammed = jam
+    return jam
+  }
+
+  private emit(rule: string, cooldownSec: number, build: () => Omit<DiagnosticEvent, 'id' | 't' | 'rule'>): void {
+    const until = this.cooldown.get(rule) ?? -1
+    if (this.t < until) return
+    this.cooldown.set(rule, this.t + cooldownSec)
+    const event: DiagnosticEvent = { id: this.nextId++, t: this.t, rule, ...build() }
+    this.events.push(event)
+    this.onEvent?.(event)
+  }
+
+  step(dt: number): void {
+    this.t += dt
+
+    const left = this.inputs.fwd - this.inputs.turn
+    const right = this.inputs.fwd + this.inputs.turn
+    for (const m of this.motors.values()) {
+      if (m.channel !== 'drive') continue
+      m.duty = Math.max(-1, Math.min(1, m.canId % 2 === 1 ? left : right))
     }
 
-    return this.drain()
-  }
-
-  private emit(event: Omit<DiagnosticEvent, 't'>): void {
-    if (this.emitted.has(event.key)) return
-    this.emitted.add(event.key)
-    this.events.push({ ...event, t: this.time })
-  }
-
-  drain(): DiagnosticEvent[] {
-    const out = this.events
-    this.events = []
-    return out
-  }
-
-  get motorsState(): MotorState[] {
-    return this.motors
-  }
-
-  get batteryVolts(): number {
-    return this.battery
-  }
-
-  get elapsed(): number {
-    return this.time
-  }
-
-  step(dt: number, inputs: Inputs): void {
-    this.time += dt
-    const jam = inputs.jam
-
-    if (jam !== this.jamLatched) {
-      this.jamLatched = jam
-      this.jamTimer = 0
-      if (jam) {
-        this.emit({
-          key: 'jam.start',
-          severity: 'warning',
-          subject: 'SHOOTER/flywheel',
-          headline: 'a FUEL ball is jammed against the hood — the flywheel cannot accelerate',
-          detail: [
-            'the TalonFX keeps its requested duty, so current climbs toward stall and the rotor stops turning',
-            'a stalled Kraken at 12 V pulls about 366 A, roughly 4.4 kW of heat in the windings',
-          ],
-          source: 'shooter.java — new TalonFX(14), new TalonFX(15)',
-        })
-      } else {
-        this.emit({ key: 'jam.clear', severity: 'info', subject: 'SHOOTER/flywheel', headline: 'jam cleared — flywheel spins back up', detail: [] })
-      }
-    }
-
-    for (const motor of this.motors) {
-      const declaration = this.program?.motors.find((m) => m.canId === motor.canId)
-      const limit = declaration?.limitA ?? null
-      let demand = 0
-
-      switch (declaration?.channel ?? 'aux') {
-        case 'drive':
-          demand = Math.max(Math.abs(inputs.throttle), Math.abs(inputs.strafe))
-          break
-        case 'shoot':
-          demand = inputs.shooter ? 1 : 0
-          break
-        case 'climb':
-          demand = inputs.climb ? 1 : 0
-          break
-        default:
-          demand = inputs.intake ? 0.8 : 0
-      }
-
-      // breaker: main 120 A, 40 A branch limit per motor when the code declares one
-      const ceilingDuty = limit === null ? 1 : limit / 366
-      let duty = Math.min(demand, ceilingDuty)
-      const blocked = jam && declaration?.channel === 'shoot'
-
-      if (blocked) {
-        duty = Math.min(Math.max(demand, 0.35), 1)
-        motor.rpm = 0
-        motor.current = duty * 366
-        motor.stall = 1
-      } else if (duty <= 0.001) {
-        motor.rpm *= 0.9
-        motor.current = 6 * motor.rpm / 6000
-        motor.stall = 0
-      } else {
-        const target = duty * (declaration?.targetRpm ?? 3000)
-        motor.rpm += (target - motor.rpm) * Math.min(1, dt * 4)
-        motor.current = 12 + duty * 80
-        motor.stall = 0
-      }
-
-      // thermal: heat in, convection out
-      const heatIn = (motor.current * motor.current) / 40000
-      const cooling = (motor.temp - AMBIENT) / 240
-      motor.temp += (heatIn - cooling) * dt * 6
-
-      motor.duty = duty
-      motor.status = motor.temp > FAULT_TEMP || motor.stall > 0.9 ? 'fault' : motor.temp > WARN_TEMP || motor.stall > 0.5 ? 'warn' : duty > 0.01 ? 'ok' : 'idle'
-
-      if (motor.stall >= 0.99 && declaration?.channel === 'shoot') {
-        this.jamTimer += dt
-        if (this.jamTimer > 1.4) {
-          this.emit({
-            key: `stall:${motor.canId}`,
-            severity: 'broken',
-            subject: `#${motor.canId} ${motor.label}`,
-            headline: 'this motor would have burned out its stator on a real robot',
-            detail: [
-              `held at ${(duty * 100).toFixed(0)} % duty with the rotor locked → ${Math.round(motor.current)} A through a winding rated for 40 A continuous`,
-              `${(motor.current * motor.current * 0.03).toFixed(0)} W dissipated in a 1.1 kg motor for ${(this.jamTimer).toFixed(1)} s: the winding insulation is rated to about 155 °C and this reaches it in ~${Math.max(1, Math.round(155 / Math.max(1, motor.current / 12)))} s`,
-              limit === null
-                ? 'no stator current limit is configured in this file — the controller never folds the current back'
-                : `the file does set a ${limit} A stator limit, which is why the model folds the duty back to ${(ceilingDuty * 100).toFixed(0)} %`,
-              'fix: set StatorCurrentLimit to 40 A and add a jam detector that drops the request after 250 ms',
-            ],
-            source: `${declaration?.subsystem.toLowerCase()}.java — new ${declaration?.type}(${motor.canId})`,
-          })
+    for (const m of this.motors.values()) {
+      if (m.channel !== 'drive') {
+        const active =
+          m.channel === 'shoot' ? this.inputs.shoot : m.channel === 'climb' ? this.inputs.climb : this.inputs.aux
+        if (m.jammed && active) {
+          // a velocity controller keeps winding on output trying to reach setpoint
+          m.duty = Math.min(1, m.duty + dt * 1.4)
+        } else {
+          const commanded = active ? Math.min(1, m.targetRpm / (m.freeRpm * 0.9)) : 0
+          m.duty += (commanded - m.duty) * Math.min(1, dt * 6)
         }
       }
     }
 
-    // brownout: total draw vs the 120 A main breaker
-    const total = this.motors.reduce((sum, m) => sum + Math.abs(m.current), 0)
-    this.battery += (12.6 - total * 0.0009 - this.battery) * Math.min(1, dt * 2)
+    let total = 0
+    for (const m of this.motors.values()) {
+      const target = m.jammed ? 0 : Math.abs(m.duty) * m.freeRpm * 0.9
+      const response = m.jammed ? 14 : 5
+      m.rpm += (target - m.rpm) * Math.min(1, dt * response)
 
-    if (this.battery < 6.8) {
-      this.brownoutTimer += dt
-      if (this.brownoutTimer > 0.35) {
-        this.emit({
-          key: 'power.brownout',
-          severity: 'broken',
-          subject: 'PDP / main breaker',
-          headline: `battery sagged to ${this.battery.toFixed(1)} V — the roboRIO browns out and the robot code restarts`,
-          detail: [
-            `combined draw ${Math.round(total)} A against a ${BREAKER_A} A main breaker`,
-            'a real robot drops to 6 V for ~40 ms, the radio link dies and the match clock keeps running',
-            'fix: stagger the shooter and drive demands, and lower the stator limits',
-          ],
-        })
-      }
-    } else if (this.battery > 11.0 && total > BREAKER_A * 1.1) {
-      this.emit({
-        key: 'breaker.main',
-        severity: 'warning',
-        subject: 'PDP / main breaker',
-        headline: `momentary ${Math.round(total)} A draw across a ${BREAKER_A} A breaker`,
-        detail: ['the breaker trips on a thermal curve, not instantly — sustained draw like this opens it in a few seconds'],
-      })
+      const spin = Math.max(0.04, 1 - m.rpm / (m.freeRpm * 1.05))
+      let current = m.stallA * Math.abs(m.duty) * spin
+      if (m.limitA !== null) current = Math.min(current, m.limitA)
+      m.current = current
+      total += current
+
+      const heat = HEAT_AT_STALL * (current / m.stallA) ** 2
+      const cool = COOL_GAIN * (m.temp - TEMP_AMBIENT)
+      m.temp = Math.min(340, Math.max(TEMP_AMBIENT, m.temp + (heat - cool) * dt))
+
+      const stalled = Math.abs(m.duty) > 0.9 && m.rpm < m.freeRpm * 0.05
+      m.stallSec = stalled ? m.stallSec + dt : 0
+      m.status = m.temp > TEMP_LIMIT ? 'fault' : m.temp > 80 || stalled ? 'warn' : m.duty > 0.02 ? 'ok' : 'idle'
+
+      if (m.stallSec > 1.5) this.stallVerdict(m)
+      if (m.temp > 80) this.thermalWarning(m)
+      if (m.temp > TEMP_LIMIT) this.thermalVerdict(m)
     }
 
-    const hottest = this.motors.reduce<MotorState | null>((hot, m) => (hot === null || m.temp > hot.temp ? m : hot), null)
-    if (hottest && hottest.temp > WARN_TEMP) {
-      this.emit({
-        key: `thermal:${hottest.canId}`,
-        severity: 'warning',
-        subject: `#${hottest.canId} ${hottest.label}`,
-        headline: `${hottest.temp.toFixed(0)} °C in the windings — 95 °C is where the controller cuts duty`,
-        detail: ['heat builds as current squared and only leaves through the housing', 'clear the obstruction and let the motor cool before the next match'],
-      })
+    this.totalA = total
+    this.batteryV = 12.6 - 0.018 * total
+    this.powerChecks(dt)
+  }
+
+  private stallVerdict(m: MotorState): void {
+    const heat = HEAT_AT_STALL * (m.current / m.stallA) ** 2
+    const rate = heat - COOL_GAIN * (m.temp - TEMP_AMBIENT)
+    const eta = rate > 0 ? Math.max(0, (TEMP_LIMIT - m.temp) / rate) : Infinity
+    this.emit('motor.stall', 6, () => ({
+      severity: 'destructive',
+      subject: `#${m.canId} ${m.label}`,
+      headline: `stalled at ${Math.round(m.current)} A for ${m.stallSec.toFixed(1)} s — ${Math.round(m.duty * 100)}% output, ${Math.round(m.rpm)} rpm`,
+      detail: [
+        `winding estimate ${Math.round(m.temp)} °C, crossing ${TEMP_LIMIT} °C in ${Number.isFinite(eta) ? eta.toFixed(1) + ' s' : '—'}`,
+        `if this ran on a real robot: the ${m.model} burns its windings and can take the ${m.controller} with it.`,
+        m.limitA === null
+          ? `no stator current limit is declared for this motor — nothing derates it.`
+          : `your code declares a ${m.limitA} A stator limit, so check StatorCurrentLimitEnable is true — this should have derated.`,
+        `fix: enable a 40 A stator limit, or gear down so the jam cannot hold the shaft.`,
+      ],
+      source: `${m.subsystem}.java  setControl(...)`,
+    }))
+  }
+
+  private thermalWarning(m: MotorState): void {
+    this.emit(`motor.warm.${m.canId}`, 8, () => ({
+      severity: 'advisory',
+      subject: `#${m.canId} ${m.label}`,
+      headline: `winding at ${Math.round(m.temp)} °C — above the comfortable band`,
+      detail: [
+        `torque falls off as the magnets heat, so any PID or LUT that assumes 12 V will drift.`,
+        `keep the command on longer and this becomes a destructive event.`,
+      ],
+    }))
+  }
+
+  private thermalVerdict(m: MotorState): void {
+    this.emit(`motor.thermal.${m.canId}`, 10, () => ({
+      severity: 'destructive',
+      subject: `#${m.canId} ${m.label}`,
+      headline: `winding ${Math.round(m.temp)} °C exceeds the ${TEMP_LIMIT} °C limit`,
+      detail: [
+        `on a real robot this is a dead motor: varnish boils off, magnets demagnetise, the controller follows.`,
+        `fix: current limit, better gearing, or stop pinning the mechanism against a stop.`,
+      ],
+      source: `${m.subsystem}.java  setControl(...)`,
+    }))
+  }
+
+  private powerChecks(dt: number): void {
+    this.mainBreakerSec = this.totalA > 120 ? this.mainBreakerSec + dt : 0
+    if (this.mainBreakerSec > 2) {
+      this.emit('breaker.main', 12, () => ({
+        severity: 'match_loss',
+        subject: 'power distribution',
+        headline: `${Math.round(this.totalA)} A for ${this.mainBreakerSec.toFixed(1)} s — the 120 A main breaker trips`,
+        detail: [
+          `everything on the robot dies at once, mid-match.`,
+          `if this ran on a real robot: you lose the match, not just the mechanism.`,
+          `fix: stator limits on every motor before you ever queue.`,
+        ],
+      }))
+    }
+
+    this.brownoutSec = this.batteryV < 6.8 ? this.brownoutSec + dt : 0
+    if (this.brownoutSec > 0.25) {
+      this.emit('power.brownout', 8, () => ({
+        severity: 'match_loss',
+        subject: 'battery bus',
+        headline: `bus at ${this.batteryV.toFixed(1)} V — below the 6.8 V brownout threshold`,
+        detail: [
+          `the roboRIO resets, controllers drop out, the radio stutters.`,
+          `current draw: ${Math.round(this.totalA)} A through a 0.018 Ω pack.`,
+        ],
+      }))
     }
   }
 }
