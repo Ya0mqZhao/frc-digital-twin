@@ -46,7 +46,13 @@ const MOTOR_TYPES = new Set([
   'PWMVictorSPX',
 ])
 
-const DEVICE_TYPES = new Set([...MOTOR_TYPES, 'CANcoder', 'CANrange', 'CANdi', 'CANCoder'])
+const DEVICE_TYPES = new Set([
+  ...MOTOR_TYPES,
+  'CANcoder',
+  'CANrange',
+  'CANdi',
+  'CANCoder',
+])
 
 const CONTROLLER_NAMES: Record<string, string> = {
   TalonFX: 'TALON FX',
