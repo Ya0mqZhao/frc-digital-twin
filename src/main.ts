@@ -1,261 +1,361 @@
 import * as THREE from 'three'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { buildField, FIELD } from './field'
 import { buildRobot } from './robot'
-import { parseProgram, type Program } from './program'
-import { Simulation, type Inputs } from './sim'
+import { Sim } from './sim'
 import { Dock, Terminal } from './ui'
+import { parseProgram } from './program'
 
-const $ = <T extends HTMLElement>(id: string): T => {
-  const el = document.getElementById(id)
-  if (!el) throw new Error(`missing element #${id}`)
-  return el as T
+function el<T extends HTMLElement>(id: string): T {
+  const node = document.getElementById(id)
+  if (!node) throw new Error(`missing #${id}`)
+  return node as T
 }
 
-const canvas = $<HTMLCanvasElement>('scene')
+// ── scene ────────────────────────────────────────────
+const canvas = el<HTMLCanvasElement>('scene')
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+renderer.setSize(window.innerWidth, window.innerHeight)
 renderer.shadowMap.enabled = true
 renderer.shadowMap.type = THREE.PCFSoftShadowMap
+renderer.toneMapping = THREE.ACESFilmicToneMapping
+renderer.toneMappingExposure = 1.05
 
 const scene = new THREE.Scene()
-scene.background = new THREE.Color(0x0a0d12)
-scene.fog = new THREE.Fog(0x0a0d12, 18, 42)
+scene.background = new THREE.Color(0x0b0e13)
 
-const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 200)
-camera.position.set(FIELD.length / 2, 9, -4)
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 200)
+camera.position.set(-6.5, 8.5, 10.5)
 
-const controls = new OrbitControls(camera, canvas)
-controls.target.set(FIELD.length / 2, 0.4, FIELD.width / 2)
+const controls = new OrbitControls(camera, renderer.domElement)
+controls.target.set(0, 0.7, 0)
 controls.enableDamping = true
 controls.dampingFactor = 0.08
-controls.maxPolarAngle = Math.PI / 2.02
-controls.minDistance = 2
-controls.maxDistance = 40
+controls.maxPolarAngle = Math.PI / 2.04
+controls.minDistance = 1.5
+controls.maxDistance = 42
 
-scene.add(new THREE.HemisphereLight(0xbcd2ff, 0x141a22, 1.1))
-const sun = new THREE.DirectionalLight(0xffffff, 2.1)
-sun.position.set(6, 14, 4)
+scene.add(new THREE.HemisphereLight(0xa9c7ff, 0x151a20, 1.15))
+const sun = new THREE.DirectionalLight(0xfff4e6, 2.6)
+sun.position.set(-9, 16, 11)
 sun.castShadow = true
 sun.shadow.mapSize.set(2048, 2048)
-const shadowCam = sun.shadow.camera
-shadowCam.left = -12
-shadowCam.right = 12
-shadowCam.top = 12
-shadowCam.bottom = -12
-shadowCam.far = 40
+sun.shadow.camera.left = -12
+sun.shadow.camera.right = 12
+sun.shadow.camera.top = 12
+sun.shadow.camera.bottom = -12
+sun.shadow.camera.near = 1
+sun.shadow.camera.far = 45
+sun.shadow.bias = -0.0006
 scene.add(sun)
 
-const fieldGroup = buildField()
-scene.add(fieldGroup)
+const world = new THREE.Group()
+world.position.set(-FIELD.length / 2, 0, -FIELD.width / 2)
+scene.add(world)
+world.add(buildField())
 
-const robotView = buildRobot()
-scene.add(robotView.root)
+const robot = buildRobot()
+robot.root.position.set(1.6, 0, FIELD.width / 2)
+world.add(robot.root)
 
-const grid = new THREE.GridHelper(48, 48, 0x1d2735, 0x131b25)
-grid.position.set(FIELD.length / 2, 0.002, FIELD.width / 2)
-grid.visible = false
-scene.add(grid)
+// ── blueprint mode ───────────────────────────────────
+const blueprintMaterial = new THREE.MeshBasicMaterial({ color: 0xf3f2ee })
+const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x11161c })
+const edgeLines: THREE.LineSegments[] = []
+let blueprint = false
 
-const terminal = new Terminal($('log'))
-const dock = new Dock($('dock-panel'), $<HTMLButtonElement>('dock-toggle'), $('dock-label'), $('dock-dot'), $('dock-list'), $('dock-foot'), $<HTMLInputElement>('dock-search'), (canId) => {
-  const anchor = robotView.anchors.get(canId)
+function attachEdges(root: THREE.Object3D): void {
+  const meshes: THREE.Mesh[] = []
+  root.traverse((object) => {
+    if ((object as THREE.Mesh).isMesh) meshes.push(object as THREE.Mesh)
+  })
+  for (const mesh of meshes) {
+    if ((mesh as THREE.InstancedMesh).isInstancedMesh) continue
+    if (mesh.geometry.type === 'SphereGeometry') continue
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 30), edgeMaterial)
+    edges.visible = false
+    mesh.add(edges)
+    edgeLines.push(edges)
+  }
+}
+attachEdges(world)
+
+// ── sim + UI ─────────────────────────────────────────
+const sim = new Sim()
+const codeEl = el<HTMLTextAreaElement>('code')
+const picker = el<HTMLSelectElement>('repo-file')
+const modeEl = el('mode-label')
+const terminal = new Terminal(el('log'))
+
+function focusMotor(canId: number): void {
+  const anchor = robot.anchors.get(canId)
   if (!anchor) return
-  const world = new THREE.Vector3()
-  anchor.getWorldPosition(world)
-  controls.target.copy(world)
-})
-
-const sim = new Simulation()
-let program: Program | null = null
-const placeholders = new Map<number, Program['motors'][number]>()
-
-const FALLBACK = `// paste a subsystem here, then Apply & Run.
-public class Shooter extends SubsystemBase {
-  private final TalonFX left = new TalonFX(14, "canivore");
-  private final TalonFX right = new TalonFX(15, "canivore");
-}`
-
-function fallbackProgram(): Program {
-  return parseProgram(FALLBACK)
+  const target = new THREE.Vector3()
+  anchor.getWorldPosition(target)
+  controls.target.copy(target)
+  camera.position.copy(target).add(new THREE.Vector3(0.9, 0.7, 0.9))
 }
 
-function applyProgram(source: string, note?: string): void {
-  program = parseProgram(source)
-  const events = sim.load(program)
-  terminal.clear()
-  if (note) terminal.line(note, 'info')
-  terminal.line(`parsed ${program.motors.length} motors · ${program.devices.length} CAN devices · target ${program.targetRpm} rpm`, 'info')
-  if (program.collisions.length > 0) {
-    terminal.line(`${program.collisions.length} duplicate CAN id${program.collisions.length > 1 ? 's' : ''} found`, 'info')
+const dock = new Dock(
+  el('dock-panel'),
+  el<HTMLButtonElement>('dock-toggle'),
+  el('dock-label'),
+  el('dock-dot'),
+  el('dock-list'),
+  el('dock-foot'),
+  el<HTMLInputElement>('dock-search'),
+  focusMotor,
+)
+
+sim.onEvent = (event) => terminal.push(event)
+
+// ── repo loading ─────────────────────────────────────
+interface Manifest {
+  bundles: { label: string; paths: string[] }[]
+  files: { path: string; label: string }[]
+}
+
+const DEMO_PROGRAM = `// built-in demo (repo unavailable)
+public class Shooter {
+  private final SparkMax leftFlywheel  = new SparkMax(14);
+  private final SparkMax rightFlywheel = new SparkMax(15);
+  public static final double shootingRPM = 3000.0;
+}
+`
+
+async function loadSource(paths: string[]): Promise<string> {
+  const parts = await Promise.all(
+    paths.map(async (path) => {
+      const url = /^https?:\/\//.test(path) ? path : `repo/${path}`
+      const response = await fetch(url)
+      if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`)
+      const short = url.startsWith('http') ? url.split('/').slice(-3).join('/') : path
+      return `// ── ${short} ${'─'.repeat(Math.max(4, 52 - short.length))}\n${await response.text()}`
+    }),
+  )
+  return parts.join('\n\n')
+}
+
+function applySource(source: string, name: string, announce: boolean): void {
+  codeEl.value = source
+  const program = parseProgram(source)
+  sim.load(program.motors, program.targetRpm)
+  dock.update([...sim.motors.values()])
+  if (!announce) return
+
+  const shooters = program.motors.filter((m) => m.channel === 'shoot').length
+  terminal.line(
+    `loaded ${name} — ${program.motors.length} motors (${shooters} shooter) · setpoint ${program.targetRpm} rpm`,
+    'info',
+  )
+  for (const note of program.notes) terminal.line(`note: ${note}`, 'info')
+  for (const collision of program.collisions) {
+    terminal.push({
+      id: 0,
+      t: 0,
+      rule: 'can.duplicate',
+      severity: 'match_loss',
+      subject: `CAN ${collision.canId} · ${collision.bus}`,
+      headline: `two devices declare CAN ID ${collision.canId} on bus "${collision.bus}"`,
+      detail: [
+        collision.a,
+        collision.b,
+        `on a real robot one of these never answers — it looks like a dead motor or a blind sensor.`,
+        `check the device IDs on the ${collision.bus} bus in Phoenix Tuner.`,
+      ],
+    })
   }
-  for (const n of program.notes) terminal.line(n, 'info')
-  for (const e of events) terminal.push(e)
-  $('mode-label').textContent = program.motors.length > 0 ? 'simulating' : 'idle'
-
-  for (const motor of program.motors) placeholders.set(motor.canId, motor)
-  void placeholders
+  if (program.motors.length === 0) terminal.line('no motor declarations found in this source', 'info')
 }
 
-async function loadSource(path: string): Promise<void> {
+let manifest: Manifest | null = null
+
+async function selectFromPicker(): Promise<void> {
+  if (!manifest) return
+  const value = picker.value
   try {
-    const url = /^https?:/.test(path) ? path : path
-    terminal.line(`fetching ${path.split('/').pop() ?? path}…`, 'info')
-    const response = await fetch(url)
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const text = await response.text()
-    $<HTMLTextAreaElement>('code').value = text
-    applyProgram(text, `loaded ${path}`)
+    if (value.startsWith('bundle:')) {
+      const bundle = manifest.bundles[Number(value.slice(7))]
+      applySource(await loadSource(bundle.paths), bundle.label, true)
+    } else if (value.startsWith('file:')) {
+      const path = value.slice(5)
+      applySource(await loadSource([path]), path, true)
+    }
   } catch (error) {
-    terminal.line(`could not load ${path}: ${(error as Error).message}`, 'info')
+    terminal.line(`could not load ${value}: ${String(error)}`, 'info')
   }
 }
 
-async function loadManifest(): Promise<void> {
-  const select = $<HTMLSelectElement>('repo-file')
+async function initRepo(): Promise<void> {
   try {
     const response = await fetch('repo/manifest.json')
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const manifest = (await response.json()) as {
-      bundles?: { label: string; paths: string[] }[]
-      files?: { path: string; label: string }[]
-    }
-    select.textContent = ''
-    const bundles = manifest.bundles ?? []
-    const files = manifest.files ?? []
-    if (bundles.length > 0) {
-      const group = document.createElement('optgroup')
-      group.label = 'bundles'
-      for (const bundle of bundles) {
-        const option = document.createElement('option')
-        option.value = bundle.paths.join('+')
-        option.textContent = bundle.label
-        group.append(option)
-      }
-      select.append(group)
-    }
-    if (files.length > 0) {
-      const group = document.createElement('optgroup')
-      group.label = 'single files'
-      for (const file of files) {
-        const option = document.createElement('option')
-        option.value = file.path
-        option.textContent = file.label
-        group.append(option)
-      }
-      select.append(group)
-    }
-    select.addEventListener('change', () => {
-      const parts = select.value.split('+')
-      void loadBundle(parts)
+    manifest = (await response.json()) as Manifest
+
+    const bundleGroup = document.createElement('optgroup')
+    bundleGroup.label = 'bundles'
+    manifest.bundles.forEach((bundle, index) => {
+      const option = document.createElement('option')
+      option.value = `bundle:${index}`
+      option.textContent = bundle.label
+      bundleGroup.append(option)
     })
-    terminal.line(`${files.length} files available from GitHub`, 'info')
+    picker.append(bundleGroup)
+
+    const fileGroup = document.createElement('optgroup')
+    fileGroup.label = 'files'
+    manifest.files.forEach((file) => {
+      const option = document.createElement('option')
+      option.value = `file:${file.path}`
+      option.textContent = file.label
+      fileGroup.append(option)
+    })
+    picker.append(fileGroup)
+    picker.addEventListener('change', () => void selectFromPicker())
+    await selectFromPicker()
   } catch (error) {
-    terminal.line(`manifest unavailable: ${(error as Error).message}`, 'info')
+    terminal.line(`repo unavailable (${String(error)}) — running the built-in demo`, 'info')
+    applySource(DEMO_PROGRAM, 'built-in demo', true)
   }
 }
 
-async function loadBundle(paths: string[]): Promise<void> {
-  const chunks: string[] = []
-  for (const path of paths) {
-    try {
-      const response = await fetch(path)
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      chunks.push(await response.text())
-    } catch (error) {
-      terminal.line(`could not load ${path.split('/').pop()}: ${(error as Error).message}`, 'info')
-    }
-  }
-  const combined = chunks.join('\n\n')
-  $<HTMLTextAreaElement>('code').value = combined
-  applyProgram(combined, `loaded ${paths.length} file${paths.length > 1 ? 's' : ''}`)
-}
-
-$('apply').addEventListener('click', () => applyProgram($<HTMLTextAreaElement>('code').value, 'applied editor buffer'))
-$('clear').addEventListener('click', () => terminal.clear())
-
+// ── input ────────────────────────────────────────────
 const keys = new Set<string>()
-let blueprint = false
 
-addEventListener('keydown', (e) => {
-  const target = e.target as HTMLElement | null
-  if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT')) return
-  const key = e.key.toLowerCase()
-  if (key === 'b') {
-    blueprint = !blueprint
-    grid.visible = blueprint
-    scene.background = new THREE.Color(blueprint ? 0xf2f4f7 : 0x0a0d12)
-    scene.fog = blueprint ? null : new THREE.Fog(0x0a0d12, 18, 42)
-    fieldGroup.traverse((child) => {
-      const mesh = child as THREE.Mesh
-      if (!mesh.isMesh) return
-      const material = mesh.material as THREE.MeshStandardMaterial
-      if (!material || !('color' in material)) return
-      if (!mesh.userData.original) mesh.userData.original = material.color.getHex()
-      material.color.set(blueprint ? 0xffffff : (mesh.userData.original as number))
-      material.emissive?.set(blueprint ? 0x000000 : 0x000000)
-    })
-    return
-  }
+function isTyping(): boolean {
+  const active = document.activeElement
+  return !!active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || active.tagName === 'SELECT')
+}
+
+function resetAll(): void {
+  sim.reset()
+  robot.root.position.set(1.6, 0, FIELD.width / 2)
+  heading = 0
+  robot.root.rotation.y = 0
+  terminal.line('simulation reset — motors cooled to 22 °C', 'info')
+}
+
+function toggleBlueprint(): void {
+  blueprint = !blueprint
+  scene.background = new THREE.Color(blueprint ? 0xf4f3ef : 0x0b0e13)
+  world.traverse((object) => {
+    const mesh = object as THREE.Mesh
+    if (!mesh.isMesh || (mesh as THREE.InstancedMesh).isInstancedMesh) return
+    if (blueprint) {
+      mesh.userData.mat = mesh.userData.mat ?? mesh.material
+      mesh.material = blueprintMaterial
+    } else if (mesh.userData.mat) {
+      mesh.material = mesh.userData.mat as THREE.Material
+    }
+  })
+  for (const line of edgeLines) line.visible = blueprint
+  terminal.line(blueprint ? 'render mode: blueprint' : 'render mode: realistic', 'info')
+}
+
+window.addEventListener('keydown', (event) => {
+  const key = event.key.toLowerCase()
+  if (key === ' ' && !isTyping()) event.preventDefault()
   keys.add(key)
+  if (event.repeat || isTyping()) return
+  if (key === 'b') toggleBlueprint()
+  if (key === 'r') resetAll()
+  if (key === 'j') {
+    const jammed = sim.toggleJam()
+    terminal.line(
+      jammed ? 'jammed the shooter — a FUEL is wedged against the flywheel' : 'shooter cleared',
+      'info',
+    )
+  }
+})
+window.addEventListener('keyup', (event) => keys.delete(event.key.toLowerCase()))
+window.addEventListener('blur', () => keys.clear())
+
+el('apply').addEventListener('click', () => applySource(codeEl.value, 'edited program', true))
+el('clear').addEventListener('click', () => terminal.clear())
+codeEl.addEventListener('keydown', (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault()
+    applySource(codeEl.value, 'edited program', true)
+  }
 })
 
-addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()))
-addEventListener('blur', () => keys.clear())
+// ── loop ─────────────────────────────────────────────
+let heading = 0
+let accumulator = 0
+let uiAccumulator = 0
+const STEP = 0.02
+const clock = new THREE.Clock()
 
-function inputs(): Inputs {
-  const throttle = (keys.has('w') ? 1 : 0) - (keys.has('s') ? 1 : 0)
-  const strafe = (keys.has('d') ? 1 : 0) - (keys.has('a') ? 1 : 0)
-  return {
-    throttle,
-    strafe,
-    shooter: keys.has(' '),
-    intake: keys.has('e'),
-    climb: keys.has('q'),
-    jam: keys.has('j'),
-  }
-}
+function animate(): void {
+  const dt = Math.min(0.05, clock.getDelta())
+  const typing = isTyping()
 
-let last = performance.now()
-let speed = 0
+  const forward = typing
+    ? 0
+    : (keys.has('w') || keys.has('arrowup') ? 1 : 0) - (keys.has('s') || keys.has('arrowdown') ? 1 : 0)
+  const turn = typing
+    ? 0
+    : (keys.has('a') || keys.has('arrowleft') ? 1 : 0) - (keys.has('d') || keys.has('arrowright') ? 1 : 0)
 
-function resize(): void {
-  const width = innerWidth
-  const height = innerHeight
-  renderer.setSize(width, height, false)
-  camera.aspect = width / height
-  camera.updateProjectionMatrix()
-}
+  sim.inputs.fwd = forward
+  sim.inputs.turn = turn
+  sim.inputs.shoot = !typing && keys.has(' ')
+  sim.inputs.aux = !typing && keys.has('e')
+  sim.inputs.climb = !typing && keys.has('q')
 
-addEventListener('resize', resize)
-resize()
-
-function frame(now: number): void {
-  const dt = Math.min(0.05, (now - last) / 1000)
-  last = now
-  const input = inputs()
-  sim.step(dt, input)
-
-  for (const event of sim.drain()) terminal.push(event)
-  dock.update(sim.motorsState)
-
-  const motorSpeeds = new Map(sim.motorsState.map((m) => [m.canId, m.rpm]))
-  for (const drum of robotView.drums) {
-    const rpm = motorSpeeds.get(drum.canId) ?? 0
-    drum.mesh.rotation.y += rpm * drum.ratio * dt * 0.1047
+  accumulator += dt
+  let steps = 0
+  while (accumulator >= STEP && steps < 20) {
+    sim.step(STEP)
+    accumulator -= STEP
+    steps++
   }
 
-  speed += (input.throttle * 0.9 - speed) * Math.min(1, dt * 3)
-  robotView.root.position.x += speed * dt
-  robotView.root.position.x = Math.max(0.6, Math.min(FIELD.length - 0.6, robotView.root.position.x))
-  robotView.root.position.z = FIELD.width / 2 + input.strafe * 1.2
-  robotView.root.rotation.y = 0
+  const maxSpeed = 3.2
+  const left = Math.max(-1, Math.min(1, forward - turn))
+  const right = Math.max(-1, Math.min(1, forward + turn))
+  const speed = ((left + right) / 2) * maxSpeed
+  const omega = ((right - left) * maxSpeed) / 0.72
+  heading += omega * dt
+
+  const position = robot.root.position
+  position.x = THREE.MathUtils.clamp(position.x + Math.cos(heading) * speed * dt, 0.6, FIELD.length - 0.6)
+  position.z = THREE.MathUtils.clamp(position.z + Math.sin(heading) * speed * dt, 0.6, FIELD.width - 0.6)
+  robot.root.rotation.y = -heading
+
+  for (const drum of robot.drums) {
+    const motor = sim.motors.get(drum.canId)
+    if (!motor) continue
+    drum.mesh.rotation.y += (motor.rpm / 300) * dt * drum.ratio * 10
+    const material = drum.mesh.material as THREE.MeshStandardMaterial
+    const heat = THREE.MathUtils.clamp((motor.temp - 48) / 68, 0, 1)
+    material.emissive.setRGB(heat * 0.9, heat * heat * 0.2, 0)
+    material.emissiveIntensity = heat > 0.02 ? 1 : 0
+  }
+
+  uiAccumulator += dt
+  if (uiAccumulator >= 0.1) {
+    uiAccumulator = 0
+    dock.update([...sim.motors.values()])
+    modeEl.textContent = `enabled · t=${sim.t.toFixed(1)}s · ${sim.batteryV.toFixed(1)} V`
+  }
 
   controls.update()
   renderer.render(scene, camera)
-  requestAnimationFrame(frame)
+  requestAnimationFrame(animate)
 }
 
-applyProgram(FALLBACK)
-void loadManifest()
-requestAnimationFrame(frame)
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight
+  camera.updateProjectionMatrix()
+  renderer.setSize(window.innerWidth, window.innerHeight)
+})
+
+// ── boot ─────────────────────────────────────────────
+terminal.line('frc-digital-twin v0.2 — REBUILT (2026) field + your repo', 'io')
+terminal.line('field 8.07 × 16.54 m · 2 HUB · 4 BUMP · 4 TRENCH · 2 TOWER · 10 AprilTags shown', 'io')
+terminal.line('source: github.com/Ya0mqZhao/robotics — pick a file above to load its motors', 'info')
+terminal.line('WASD drive · SPACE shooter · E indexer/intake · Q climb · J jam · B blueprint · R reset', 'info')
+void initRepo()
+animate()
