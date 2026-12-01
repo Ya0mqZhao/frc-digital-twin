@@ -32,16 +32,24 @@ renderer.toneMappingExposure = 1.05
 const scene = new THREE.Scene()
 scene.background = new THREE.Color(0x0b0e13)
 
-const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 200)
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, 250)
 camera.position.set(-6.5, 8.5, 10.5)
 
+// the view is the user's: orbit, pan and zoom freely, and F (or a double-click)
+// re-frames the robot so getting lost costs one key press
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.target.set(0, 0.7, 0)
 controls.enableDamping = true
 controls.dampingFactor = 0.08
-controls.maxPolarAngle = Math.PI / 2.04
-controls.minDistance = 1.5
-controls.maxDistance = 42
+controls.enablePan = true
+controls.screenSpacePanning = true
+controls.zoomToCursor = true
+controls.rotateSpeed = 0.85
+controls.panSpeed = 1.1
+controls.zoomSpeed = 1.05
+controls.maxPolarAngle = Math.PI / 2.03
+controls.minDistance = 0.45
+controls.maxDistance = 70
 
 scene.add(new THREE.HemisphereLight(0xa9c7ff, 0x151a20, 1.15))
 const sun = new THREE.DirectionalLight(0xfff4e6, 2.6)
@@ -159,16 +167,37 @@ function focusMotor(canId: number): void {
   }
   const target = new THREE.Vector3()
   anchor.getWorldPosition(target)
+  // keep the direction the user is already looking from and a comparable distance,
+  // so a click re-centres the view instead of dropping the camera inside the robot
+  const offset = camera.position.clone().sub(controls.target)
+  if (offset.lengthSq() < 1e-4) offset.set(1.4, 1.0, 1.4)
+  offset.setLength(THREE.MathUtils.clamp(offset.length(), 1.7, 3.4))
   controls.target.copy(target)
-  camera.position.copy(target).add(new THREE.Vector3(0.9, 0.7, 0.9))
+  camera.position.copy(target).add(offset)
+  const motor = sim.motors.get(canId)
+  if (motor) terminal.line(`camera: ${motor.label} (#${motor.canId}) — drag to orbit, wheel to zoom out`, 'info')
 }
 
-/** puts the robot in shot, so an uploaded model is not off-camera */
+/**
+ * Puts the robot in shot from a diagonal on the field side: far enough that the alliance
+ * wall and TOWER do not fill the frame, angled so the HUB does not sit in front of it.
+ */
 function frameRobot(): void {
   const centre = new THREE.Vector3()
   chassis.getWorldPosition(centre)
-  controls.target.copy(centre).setY(0.45)
-  camera.position.copy(centre).add(new THREE.Vector3(1.9, 1.5, 1.9))
+  const target = centre.clone()
+  target.y = 0.55
+  // the world group is centred on the field, so looking inwards keeps the camera in the arena
+  const inward = new THREE.Vector3(-centre.x, 0, -centre.z)
+  if (inward.lengthSq() < 0.04) inward.set(1, 0, 0.7)
+  inward.normalize()
+  const side = new THREE.Vector3(-inward.z, 0, inward.x)
+  camera.position
+    .copy(target)
+    .addScaledVector(inward, 2.4)
+    .addScaledVector(side, 2.8)
+    .add(new THREE.Vector3(0, 2.2, 0))
+  controls.target.copy(target)
 }
 
 const dock = new Dock(
@@ -352,6 +381,7 @@ window.addEventListener('keydown', (event) => {
   if (key === ' ' && !typing && !onButton) event.preventDefault()
   keys.add(key)
   if (event.repeat || typing || !ready || onButton) return
+  if (key === 'f') frameRobot()
   if (key === 'b') toggleBlueprint()
   if (key === 'r') resetAll()
   if (key === 'j') {
@@ -364,6 +394,7 @@ window.addEventListener('keydown', (event) => {
 })
 window.addEventListener('keyup', (event) => keys.delete(event.key.toLowerCase()))
 window.addEventListener('blur', () => keys.clear())
+renderer.domElement.addEventListener('dblclick', () => frameRobot())
 
 el('apply').addEventListener('click', () => applySource(codeEl.value, 'edited program', true))
 el('clear').addEventListener('click', () => terminal.clear())
@@ -474,6 +505,7 @@ window.addEventListener('resize', () => {
 // ── boot ─────────────────────────────────────────────
 terminal.line('frc-digital-twin v0.3 — REBUILT (2026) field + your repo', 'io')
 terminal.line('field 8.07 × 16.54 m · 2 HUB · 4 BUMP · 4 TRENCH · 2 TOWER · 10 AprilTags shown', 'io')
+terminal.line('view: drag orbit · right-drag pan · wheel zoom · double-click or F re-frames the robot', 'info')
 terminal.line('drive: left stick or WASD · harness keys: space shooter · E intake · Q climb · J jam · B blueprint · R reset', 'info')
 terminal.line('controller buttons come from the bindings in your code — upload it and the twin uses your map', 'info')
 void initRepo()
