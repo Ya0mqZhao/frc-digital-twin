@@ -67,11 +67,19 @@ const CONTROLLER_NAMES: Record<string, string> = {
   PWMVictorSPX: 'VICTOR SPX',
 }
 
-const DEVICE = /(\w+)\s*=\s*new\s+(\w+)\s*\(\s*(\d+)\s*(?:,\s*([^)]*))?\)/g
+const DEVICE = /(\w+)\s*=\s*new\s+(\w+)\s*\(\s*([\w.]+)\s*(?:,\s*([^)]*))?\)/g
+/** `static final int kShooterId = 14;` — real robots rarely inline their CAN ids. */
+const CONSTANT = /(?:static\s+final\s+)?(?:int|Integer|byte|short)\s+(\w+)\s*=\s*([0-9]+)\s*;/g
 const CLASS_DECL = /\bclass\s+(\w+)/
 const FOLLOWER = /new\s+Follower\s*\(\s*(\d+)/g
 const SHOOT_RPM = /\b(?:shootingRPM|targetRPM|kShootRpm|shootRpm)\s*=\s*([0-9]*\.?[0-9]+)/
-const STATOR_LIMIT = /StatorCurrentLimit\s*=\s*([0-9]*\.?[0-9]+)/
+/**
+ * Phoenix (`config.StatorCurrentLimit = 40`), Phoenix 6 builders
+ * (`withStatorCurrentLimit(Amps.of(40))`) and REV's `smartCurrentLimit(40)` /
+ * `statorCurrentLimit(40)` all mean the same thing for this model: the motor is derated.
+ */
+const STATOR_LIMIT =
+  /(?:[Ss]tatorCurrentLimit|[Ss]martCurrentLimit|[Tt]orqueCurrentLimit)\s*(?:=|\()\s*(?:Amps\.of\(\s*)?([0-9]*\.?[0-9]+)/
 
 function stripComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
@@ -84,6 +92,13 @@ function busOf(rest: string | undefined): string {
   const first = rest.split(',')[0].trim()
   if (!first || /MotorType|kBrushless|kBrushed|^new$/.test(first)) return 'roboRIO'
   return first
+}
+
+/** Resolves an id literal or a Constant reference (`Constants.Shooter.kLeftId`) to a CAN id. */
+function resolveId(text: string, constants: Map<string, number>): number | null {
+  if (/^[0-9]+$/.test(text)) return Number(text)
+  const tail = text.split('.').pop() ?? text
+  return constants.get(tail) ?? null
 }
 
 function channelFor(subsystem: string, field: string, canId: number): Channel {
@@ -126,6 +141,15 @@ export function parseProgram(source: string): Program {
   const rpmMatch = SHOOT_RPM.exec(clean)
   const targetRpm = rpmMatch ? Number(rpmMatch[1]) : DEFAULT_TARGET_RPM
 
+  const constants = new Map<string, number>()
+  CONSTANT.lastIndex = 0
+  let constant = CONSTANT.exec(clean)
+  while (constant !== null) {
+    constants.set(constant[1], Number(constant[2]))
+    constant = CONSTANT.exec(clean)
+  }
+  const unresolved: string[] = []
+
   const devices: Device[] = []
   const motors: DeclaredMotor[] = []
 
@@ -138,7 +162,12 @@ export function parseProgram(source: string): Program {
     while (match !== null) {
       const [, field, type, idText, rest] = match
       if (DEVICE_TYPES.has(type)) {
-        const canId = Number(idText)
+        const canId = resolveId(idText, constants)
+        if (canId === null) {
+          if (unresolved.length < 4) unresolved.push(`${subsystem}/${field} → ${idText}`)
+          match = DEVICE.exec(line)
+          continue
+        }
         const bus = busOf(rest)
         const device: Device = { canId, type, bus, field, subsystem }
         devices.push(device)
@@ -179,6 +208,9 @@ export function parseProgram(source: string): Program {
   }
 
   const notes: string[] = []
+  for (const note of unresolved) {
+    notes.push(`could not resolve a CAN id for ${note} — declare the constant as an int in the uploaded files`)
+  }
   FOLLOWER.lastIndex = 0
   let follower = FOLLOWER.exec(clean)
   while (follower !== null) {
