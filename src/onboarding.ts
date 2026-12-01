@@ -116,11 +116,37 @@ const STYLE = `
 `
 
 const CODE_EXT = /\.(java|kt|kts|scala)$/i
+/** Caps so a whole home directory or a vendored tree cannot lock up the tab. */
+const MAX_FILES = 400
+const MAX_FILE_BYTES = 2 * 1024 * 1024
+const MAX_TOTAL_BYTES = 12 * 1024 * 1024
 
-function readCode(files: File[]): Promise<{ source: string; count: number; lines: number }> {
+interface CodeRead {
+  source: string
+  count: number
+  lines: number
+  /** files in the selection that were not code */
+  ignored: number
+  /** code files dropped because of the size caps */
+  oversize: number
+}
+
+function readCode(files: File[]): Promise<CodeRead> {
   const wanted = files.filter((file) => CODE_EXT.test(file.name))
+  const ignored = files.length - wanted.length
+  const kept: File[] = []
+  let total = 0
+  let oversize = 0
+  for (const file of wanted) {
+    if (kept.length >= MAX_FILES || file.size > MAX_FILE_BYTES || total + file.size > MAX_TOTAL_BYTES) {
+      oversize++
+      continue
+    }
+    kept.push(file)
+    total += file.size
+  }
   return Promise.all(
-    wanted.map(async (file) => {
+    kept.map(async (file) => {
       const path = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
       const text = await file.text()
       return { path, text }
@@ -131,7 +157,7 @@ function readCode(files: File[]): Promise<{ source: string; count: number; lines
       .map((entry) => `// ── ${entry.path}\n${entry.text}`)
       .join('\n\n')
     const lines = source.split('\n').length
-    return { source, count: entries.length, lines }
+    return { source, count: entries.length, lines, ignored, oversize }
   })
 }
 
@@ -232,17 +258,23 @@ export function mountOnboarding(handlers: OnboardingHandlers): { open: () => voi
     codeNote.className = 'ob-note'
     codeNote.textContent = `reading ${files.length} file${files.length > 1 ? 's' : ''}…`
     void readCode(files)
-      .then(({ source, count, lines }) => {
+      .then(({ source, count, lines, ignored, oversize }) => {
         if (count === 0) {
           codeNote.className = 'ob-note bad'
-          codeNote.textContent = 'no .java files in that selection — pick the subsystem folder itself'
+          codeNote.textContent =
+            oversize > 0
+              ? `${oversize} code file${oversize > 1 ? 's' : ''} past the size cap (2 MB each, 12 MB total) — pick the subsystem folder, not the whole project`
+              : 'no .java files in that selection — pick the subsystem folder itself'
           return
         }
         const motors = handlers.onCode(source, count === 1 ? files[0].name : `${count} files`)
         codeDone = true
         codeStep.dataset.done = 'true'
         codeState.textContent = 'loaded'
-        codeNote.textContent = `${count} file${count > 1 ? 's' : ''} · ${lines} lines · ${motors} motor${motors === 1 ? '' : 's'} found`
+        const extras: string[] = []
+        if (ignored > 0) extras.push(`${ignored} other file${ignored > 1 ? 's' : ''} ignored`)
+        if (oversize > 0) extras.push(`${oversize} skipped for size`)
+        codeNote.textContent = `${count} file${count > 1 ? 's' : ''} · ${lines} lines · ${motors} motor${motors === 1 ? '' : 's'} found${extras.length > 0 ? ` · ${extras.join(' · ')}` : ''}`
         refresh()
       })
       .catch((error: unknown) => {
@@ -288,6 +320,8 @@ export function mountOnboarding(handlers: OnboardingHandlers): { open: () => voi
 
   const close = (): void => {
     overlay.hidden = true
+    // hand keyboard focus back to the page, so space and the harness keys work again
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
     handlers.onReady()
   }
 
