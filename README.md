@@ -51,7 +51,7 @@ since only one file is picked — re-export it as a single `.glb`. STEP and Drac
 No kitbot CAD yet? The kitbot stand-in is offered with a warning, because clearance and jam verdicts then
 describe a generic chassis, not yours.
 
-Everything stays in the browser tab: no uploads, no accounts, no analytics. The app ships a Content-Security-Policy
+Everything stays in the browser tab: no uploads, no accounts, no analytics. The page ships a Content-Security-Policy
 that only allows its own bundle and `raw.githubusercontent.com` for source files; all parsed text is inserted as
 text nodes, so a file name or a motor label can never become markup.
 
