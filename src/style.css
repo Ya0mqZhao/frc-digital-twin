@@ -304,7 +304,11 @@ html, body {
   font-size: 10.5px;
   pointer-events: none;
   white-space: nowrap;
+  max-width: calc(100vw - 32px);
+  line-height: 1.8;
+  text-align: center;
 }
+.hints .muted { color: #5b6573; }
 kbd {
   display: inline-block;
   padding: 1px 5px;
