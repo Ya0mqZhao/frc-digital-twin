@@ -3,6 +3,10 @@ export interface PadInputs {
   name: string
   throttle: number
   turn: number
+  /** raw pressed state per standard-mapping button, so the team's own bindings can be read */
+  buttons: boolean[]
+  /** analogue value per button, for trigger-only bindings */
+  values: number[]
   shoot: boolean
   aux: boolean
   climb: boolean
@@ -55,6 +59,7 @@ export class GamepadReader {
   private chip: HTMLElement | null = null
   private dot: HTMLElement | null = null
   private text: HTMLElement | null = null
+  private hint = 'harness keys'
   name = ''
 
   onChange: (message: string) => void = () => {}
@@ -94,20 +99,27 @@ export class GamepadReader {
     })
   }
 
+  /** Set by the host once it knows whether the code declares its own button map. */
+  setHint(hint: string, detail = ''): void {
+    this.hint = hint
+    if (this.chip) this.chip.title = detail || hint
+    this.paint(this.index !== null)
+  }
+
   private adopt(index: number, id: string): void {
     if (this.index === index) return
     this.index = index
     this.name = shortName(id)
     this.paint(true)
-    this.onChange(
-      `controller connected — ${this.name} · left stick drives, A shooter, B intake, Y climb, X jam, LB blueprint, RB reset`,
-    )
+    this.onChange(`controller connected — ${this.name} · ${this.hint}`)
   }
 
   private paint(live: boolean): void {
     if (!this.chip || !this.text) return
     this.chip.classList.toggle('live', live)
-    this.text.textContent = live ? `controller: ${this.name}` : 'controller: none'
+    this.text.textContent = live
+      ? `controller: ${this.name}${this.hint ? ` · ${this.hint}` : ''}`
+      : 'controller: none'
     if (this.dot) this.dot.className = live ? 'on' : ''
   }
 
@@ -117,6 +129,8 @@ export class GamepadReader {
       name: '',
       throttle: 0,
       turn: 0,
+      buttons: [],
+      values: [],
       shoot: false,
       aux: false,
       climb: false,
@@ -176,6 +190,8 @@ export class GamepadReader {
       name: this.name,
       throttle,
       turn,
+      buttons: pad.buttons.map((button) => button.pressed),
+      values: pad.buttons.map((button) => (button.value ?? (button.pressed ? 1 : 0))),
       shoot: pressed(0) || analogue(7) > 0.4,
       aux: pressed(1) || analogue(6) > 0.4,
       climb: pressed(3),

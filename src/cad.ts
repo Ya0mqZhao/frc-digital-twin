@@ -12,6 +12,10 @@ export interface CadImport {
 /** A kitbot is about 0.95 m across, so uploaded CAD is scaled to that. */
 const FOOTPRINT = 0.95
 
+/** A full-robot glTF export is tens of MB; anything past these is a mistake or a denial of service. */
+const MAX_BYTES = 160 * 1024 * 1024
+const MAX_TRIANGLES = 4_000_000
+
 /**
  * Reads a glTF/GLB export in the browser, counts its triangles and normalises it
  * to a robot-sized footprint standing on the carpet. No file ever leaves the page.
@@ -23,6 +27,12 @@ export async function loadCadFile(file: File): Promise<CadImport> {
   if (ext !== 'glb' && ext !== 'gltf') {
     throw new Error(
       `${name}: only .glb and .gltf are read. STEP is not supported — export glTF from Onshape, Fusion or FreeCAD and upload that.`,
+    )
+  }
+
+  if (file.size > MAX_BYTES) {
+    throw new Error(
+      `${name}: ${(file.size / 1048576).toFixed(0)} MB is past the ${MAX_BYTES / 1048576} MB limit — export a glTF with textures removed or decimated geometry.`,
     )
   }
 
@@ -54,6 +64,12 @@ export async function loadCadFile(file: File): Promise<CadImport> {
     const position = geometry.getAttribute('position')
     triangles += index ? index.count / 3 : position ? position.count / 3 : 0
   })
+
+  if (triangles > MAX_TRIANGLES) {
+    throw new Error(
+      `${name}: ${Math.round(triangles).toLocaleString()} triangles is past the ${MAX_TRIANGLES.toLocaleString()} limit — decimate the export (or hide internal parts) before uploading.`,
+    )
+  }
 
   const box = new THREE.Box3().setFromObject(group)
   const size = box.getSize(new THREE.Vector3())
