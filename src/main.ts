@@ -5,9 +5,13 @@ import { buildRobot } from './robot'
 import { Sim } from './sim'
 import { Dock, Terminal } from './ui'
 import { parseProgram } from './program'
+import type { Channel } from './program'
 import { loadCadFile } from './cad'
 import { mountOnboarding } from './onboarding'
 import { GamepadReader } from './gamepad'
+import type { PadInputs } from './gamepad'
+import { parseBindings } from './bindings'
+import type { Binding } from './bindings'
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id)
@@ -96,6 +100,57 @@ const terminal = new Terminal(el('log'))
 const gamepad = new GamepadReader()
 gamepad.onChange = (message) => terminal.line(message, 'info')
 
+// ── control map: read from the team's code, never imposed by the harness ──
+let bindings: Binding[] = []
+const toggleOn = new Map<string, boolean>()
+const wasDown = new Map<string, boolean>()
+
+function padDown(binding: Binding, pad: PadInputs): boolean {
+  if (binding.button !== null) return pad.buttons[binding.button] === true || (pad.values[binding.button] ?? 0) > 0.4
+  return (pad.values[binding.axis ?? -1] ?? 0) > 0.4
+}
+
+/** Runs the code's own bindings for one channel; toggle bindings latch until pressed again. */
+function channelOn(channel: Channel, pad: PadInputs): boolean {
+  let on = false
+  for (const binding of bindings) {
+    if (binding.channel !== channel) continue
+    const down = padDown(binding, pad)
+    const was = wasDown.get(binding.source) ?? false
+    if (binding.mode === 'toggle') {
+      if (down && !was) toggleOn.set(binding.source, !(toggleOn.get(binding.source) ?? false))
+      if (toggleOn.get(binding.source)) on = true
+    } else if (down) {
+      on = true
+    }
+    wasDown.set(binding.source, down)
+  }
+  return on
+}
+
+function describeBindings(): void {
+  if (bindings.length === 0) {
+    terminal.line('no controller bindings found in your code — harness map active (pad: left stick, A shooter, B intake, Y climb · keys: space / E / Q)', 'info')
+    gamepad.setHint('harness map', 'no button bindings were found in the uploaded code, so the harness map is active')
+    return
+  }
+  const short = bindings.slice(0, 10).map((b) => `${b.label}→${b.channel}`).join(', ')
+  terminal.line(
+    `bindings from your code: ${short}${bindings.length > 10 ? ` (+${bindings.length - 10})` : ''}`,
+    'info',
+  )
+  for (const binding of bindings.slice(0, 6)) {
+    terminal.line(`  ${binding.label} ${binding.mode === 'toggle' ? 'toggles' : 'holds'} ${binding.channel} — ${binding.source}`, 'io')
+  }
+  const unbound = (['shoot', 'aux', 'climb'] as const).filter((c) => !bindings.some((b) => b.channel === c))
+  if (unbound.length > 0) terminal.line(`your code binds nothing to ${unbound.join(', ')} — space / E / Q still act as harness overrides`, 'info')
+  else terminal.line('space / E / Q still act as harness overrides on the keyboard', 'info')
+  gamepad.setHint(
+    `${bindings.length} bind${bindings.length === 1 ? '' : 's'} from your code`,
+    bindings.map((b) => `${b.label} ${b.mode === 'toggle' ? 'toggles' : 'holds'} ${b.channel}: ${b.source}`).join('\n'),
+  )
+}
+
 function focusMotor(canId: number): void {
   const anchor = robot.anchors.get(canId)
   if (!anchor) {
@@ -143,14 +198,24 @@ public class Shooter {
 }
 `
 
+const MAX_SOURCE_BYTES = 2 * 1024 * 1024
+
 async function loadSource(paths: string[]): Promise<string> {
   const parts = await Promise.all(
     paths.map(async (path) => {
-      const url = /^https?:\/\//.test(path) ? path : `repo/${path}`
-      const response = await fetch(url)
+      const remote = /^[a-z][a-z0-9+.-]*:/i.test(path)
+      if (remote && !path.startsWith('https://')) throw new Error(`${path}: only https sources are read`)
+      if (!remote && /(^|\/)\.\.(\/|$)/.test(path)) throw new Error(`${path}: path escapes the bundle`)
+      const url = remote ? path : `repo/${path}`
+      const response = await fetch(url, { referrerPolicy: 'no-referrer' })
       if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`)
+      const declared = Number(response.headers.get('content-length') ?? '0')
+      if (declared > MAX_SOURCE_BYTES) {
+        throw new Error(`${path}: ${Math.round(declared / 1024)} KB is past the ${MAX_SOURCE_BYTES / 1024} KB source limit`)
+      }
       const short = url.startsWith('http') ? url.split('/').slice(-3).join('/') : path
-      return `// ── ${short} ${'─'.repeat(Math.max(4, 52 - short.length))}\n${await response.text()}`
+      const body = (await response.text()).slice(0, MAX_SOURCE_BYTES)
+      return `// ── ${short} ${'─'.repeat(Math.max(4, 52 - short.length))}\n${body}`
     }),
   )
   return parts.join('\n\n')
@@ -161,6 +226,11 @@ function applySource(source: string, name: string, announce: boolean): void {
   const program = parseProgram(source)
   sim.load(program.motors, program.targetRpm)
   dock.update([...sim.motors.values()])
+
+  bindings = parseBindings(source).bindings
+  toggleOn.clear()
+  wasDown.clear()
+
   if (!announce) return
 
   const shooters = program.motors.filter((m) => m.channel === 'shoot').length
@@ -186,6 +256,7 @@ function applySource(source: string, name: string, announce: boolean): void {
     })
   }
   if (program.motors.length === 0) terminal.line('no motor declarations found in this source', 'info')
+  describeBindings()
 }
 
 let manifest: Manifest | null = null
@@ -249,6 +320,7 @@ function isTyping(): boolean {
 
 function resetAll(): void {
   sim.reset()
+  toggleOn.clear()
   chassis.position.set(1.6, 0, FIELD.width / 2)
   heading = 0
   chassis.rotation.y = 0
@@ -274,9 +346,12 @@ function toggleBlueprint(): void {
 
 window.addEventListener('keydown', (event) => {
   const key = event.key.toLowerCase()
-  if (key === ' ' && !isTyping()) event.preventDefault()
+  const typing = isTyping()
+  // a focused button must keep its native space/enter activation
+  const onButton = (document.activeElement as HTMLElement | null)?.tagName === 'BUTTON'
+  if (key === ' ' && !typing && !onButton) event.preventDefault()
   keys.add(key)
-  if (event.repeat || isTyping()) return
+  if (event.repeat || typing || !ready || onButton) return
   if (key === 'b') toggleBlueprint()
   if (key === 'r') resetAll()
   if (key === 'j') {
@@ -330,21 +405,23 @@ function animate(): void {
   const forward = held * THREE.MathUtils.clamp(keyboardForward + pad.throttle, -1, 1)
   const turn = held * THREE.MathUtils.clamp(keyboardTurn + pad.turn, -1, 1)
 
+  // the team's own map drives the mechanism channels; the keyboard is a harness override
+  const harnessPad = bindings.length === 0
   sim.inputs.fwd = forward
   sim.inputs.turn = turn
-  sim.inputs.shoot = !typing && (keys.has(' ') || pad.shoot)
-  sim.inputs.aux = !typing && (keys.has('e') || pad.aux)
-  sim.inputs.climb = !typing && (keys.has('q') || pad.climb)
+  sim.inputs.shoot = !typing && (channelOn('shoot', pad) || keys.has(' ') || (harnessPad && pad.shoot))
+  sim.inputs.aux = !typing && (channelOn('aux', pad) || keys.has('e') || (harnessPad && pad.aux))
+  sim.inputs.climb = !typing && (channelOn('climb', pad) || keys.has('q') || (harnessPad && pad.climb))
 
-  if (!typing && pad.jamPressed) {
+  if (!typing && harnessPad && pad.jamPressed) {
     const jammed = sim.toggleJam()
     terminal.line(
       jammed ? 'jammed the shooter — a FUEL is wedged against the flywheel' : 'shooter cleared',
       'info',
     )
   }
-  if (!typing && pad.blueprintPressed) toggleBlueprint()
-  if (!typing && pad.resetPressed) resetAll()
+  if (!typing && harnessPad && pad.blueprintPressed) toggleBlueprint()
+  if (!typing && harnessPad && pad.resetPressed) resetAll()
 
   accumulator += dt
   let steps = 0
@@ -395,10 +472,10 @@ window.addEventListener('resize', () => {
 })
 
 // ── boot ─────────────────────────────────────────────
-terminal.line('frc-digital-twin v0.2 — REBUILT (2026) field + your repo', 'io')
+terminal.line('frc-digital-twin v0.3 — REBUILT (2026) field + your repo', 'io')
 terminal.line('field 8.07 × 16.54 m · 2 HUB · 4 BUMP · 4 TRENCH · 2 TOWER · 10 AprilTags shown', 'io')
-terminal.line('WASD drive · SPACE shooter · E indexer/intake · Q climb · J jam · B blueprint · R reset', 'info')
-terminal.line('gamepad: plug one in and press a button — left stick drives, A shooter, B intake, Y climb, X jam, LB blueprint, RB reset', 'info')
+terminal.line('drive: left stick or WASD · harness keys: space shooter · E intake · Q climb · J jam · B blueprint · R reset', 'info')
+terminal.line('controller buttons come from the bindings in your code — upload it and the twin uses your map', 'info')
 void initRepo()
 animate()
 
@@ -433,6 +510,6 @@ mountOnboarding({
   onReady: () => {
     ready = true
     frameRobot()
-    terminal.line('session started — WASD to drive', 'info')
+    terminal.line('session started — left stick or WASD to drive', 'info')
   },
 })
