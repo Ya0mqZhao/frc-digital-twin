@@ -17,6 +17,23 @@ const MAX_BYTES = 160 * 1024 * 1024
 const MAX_TRIANGLES = 4_000_000
 
 /**
+ * A .gltf is a JSON index: the geometry can be embedded as a data URI or kept in a
+ * sibling .bin. We only take one file, so an export that splits itself is reported
+ * by name instead of failing later on a URL the browser cannot resolve.
+ */
+function externalRefs(json: string): string[] {
+  try {
+    const doc = JSON.parse(json) as { buffers?: { uri?: unknown }[]; images?: { uri?: unknown }[] }
+    const uris = [...(doc.buffers ?? []), ...(doc.images ?? [])]
+      .map((entry) => entry?.uri)
+      .filter((uri): uri is string => typeof uri === 'string' && !uri.startsWith('data:'))
+    return [...new Set(uris)]
+  } catch {
+    return []
+  }
+}
+
+/**
  * Reads a glTF/GLB export in the browser, counts its triangles and normalises it
  * to a robot-sized footprint standing on the carpet. No file ever leaves the page.
  */
@@ -39,14 +56,26 @@ export async function loadCadFile(file: File): Promise<CadImport> {
   const loader = new GLTFLoader()
   const data = ext === 'gltf' ? await file.text() : await file.arrayBuffer()
 
+  if (typeof data === 'string') {
+    const split = externalRefs(data)
+    if (split.length > 0) {
+      const shown = split.slice(0, 3).map((uri) => `'${uri}'`).join(', ')
+      throw new Error(
+        `${name}: this export keeps its geometry in separate file${split.length === 1 ? '' : 's'} (${shown}${split.length > 3 ? ', …' : ''}), which has to be picked alongside it. Re-export as one .glb instead — Onshape exports glTF as .glb directly, and other CAD can be converted in Blender (File → Export → glTF Binary).`,
+      )
+    }
+  }
+
   let scene: THREE.Group
   try {
     const gltf = await loader.parseAsync(data as ArrayBuffer | string, '')
     scene = gltf.scene
   } catch (error) {
-    throw new Error(
-      `${name}: could not read glTF (${(error as Error).message}). If the file points at external .bin or texture files, re-export it as a single .glb.`,
-    )
+    const message = (error as Error).message
+    const hint = /DRACOLoader/i.test(message)
+      ? ' This export is Draco-compressed, which is not read here — re-export without Draco.'
+      : ''
+    throw new Error(`${name}: could not read glTF (${message}).${hint}`)
   }
 
   const group = new THREE.Group()

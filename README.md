@@ -44,8 +44,10 @@ follow control flow or evaluate arbitrary expressions — anything it cannot see
 Setup asks for two things: your code folder and a robot. Code is filtered to `.java`, `.kt`, `.kts`, `.scala`
 and capped at 400 files / 2 MB each / 12 MB total, so pointing it at a whole project does not hang the tab.
 CAD is glTF or GLB, capped at 160 MB and 4 million triangles, scaled to a 0.95 m footprint and grounded on the carpet.
-STEP is not read — export glTF instead. No kitbot CAD yet? The kitbot stand-in is offered with a warning, because
-clearance and jam verdicts then describe a generic chassis, not yours.
+A .gltf that embeds its buffers loads as-is; one that keeps geometry in a sibling `.bin` is reported by file name,
+since only one file is picked — re-export it as a single `.glb`. STEP and Draco compression are not read.
+No kitbot CAD yet? The kitbot stand-in is offered with a warning, because clearance and jam verdicts then
+describe a generic chassis, not yours.
 
 Everything stays in the browser tab: no uploads, no accounts, no analytics. The page ships a Content-Security-Policy
 that only allows its own bundle and `raw.githubusercontent.com` for source files; all parsed text is inserted as
