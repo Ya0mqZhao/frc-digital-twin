@@ -6,7 +6,7 @@ import { Sim } from './sim'
 import { Dock, Terminal } from './ui'
 import { parseProgram } from './program'
 import type { Channel } from './program'
-import { loadCadFile } from './cad'
+import { loadCadFiles } from './cad'
 import { mountOnboarding } from './onboarding'
 import { GamepadReader } from './gamepad'
 import type { PadInputs } from './gamepad'
@@ -50,6 +50,9 @@ controls.zoomSpeed = 1.05
 controls.maxPolarAngle = Math.PI / 2.03
 controls.minDistance = 0.45
 controls.maxDistance = 70
+// one finger orbits, two fingers pan and pinch-zoom, exactly as on a trackpad
+controls.touches.ONE = THREE.TOUCH.ROTATE
+controls.touches.TWO = THREE.TOUCH.DOLLY_PAN
 
 scene.add(new THREE.HemisphereLight(0xa9c7ff, 0x151a20, 1.15))
 const sun = new THREE.DirectionalLight(0xfff4e6, 2.6)
@@ -396,6 +399,48 @@ window.addEventListener('keyup', (event) => keys.delete(event.key.toLowerCase())
 window.addEventListener('blur', () => keys.clear())
 renderer.domElement.addEventListener('dblclick', () => frameRobot())
 
+// ── touch ────────────────────────────────────────────
+// Safari does not always synthesise a dblclick for a tap, so a double-tap is recognised
+// here: two taps close together that neither dragged nor involved a second finger.
+const touchState = { pointers: new Set<number>(), startX: 0, startY: 0, multi: false, lastTap: 0 }
+
+renderer.domElement.addEventListener('pointerdown', (event) => {
+  if (event.pointerType !== 'touch') return
+  touchState.pointers.add(event.pointerId)
+  if (touchState.pointers.size > 1) touchState.multi = true
+  else {
+    touchState.startX = event.clientX
+    touchState.startY = event.clientY
+  }
+})
+
+renderer.domElement.addEventListener('pointerup', (event) => {
+  if (event.pointerType !== 'touch') return
+  touchState.pointers.delete(event.pointerId)
+  const moved = Math.hypot(event.clientX - touchState.startX, event.clientY - touchState.startY)
+  const single = touchState.pointers.size === 0 && !touchState.multi && moved < 14
+  if (single) {
+    const now = performance.now()
+    if (now - touchState.lastTap < 340) {
+      touchState.lastTap = 0
+      frameRobot()
+      terminal.line('view: re-framed the robot — one finger orbits, two pan, pinch zooms', 'info')
+    } else {
+      touchState.lastTap = now
+    }
+  } else {
+    touchState.lastTap = 0
+  }
+  if (touchState.pointers.size === 0) touchState.multi = false
+})
+
+renderer.domElement.addEventListener('pointercancel', (event) => {
+  if (event.pointerType !== 'touch') return
+  touchState.pointers.delete(event.pointerId)
+  touchState.lastTap = 0
+  if (touchState.pointers.size === 0) touchState.multi = false
+})
+
 el('apply').addEventListener('click', () => applySource(codeEl.value, 'edited program', true))
 el('clear').addEventListener('click', () => terminal.clear())
 codeEl.addEventListener('keydown', (event) => {
@@ -519,17 +564,31 @@ mountOnboarding({
     applySource(source, label, true)
     return sim.motors.size
   },
-  onCad: async (file) => {
-    const result = await loadCadFile(file)
-    if (uploaded) chassis.remove(uploaded)
-    uploaded = result.group
-    chassis.add(uploaded)
-    robot.root.visible = false
-    frameRobot()
-    terminal.line(
-      `cad: ${result.name} — ${result.triangles.toLocaleString()} triangles, ${result.size.x.toFixed(2)} × ${result.size.z.toFixed(2)} × ${result.size.y.toFixed(2)} m`,
-      'info',
-    )
+  onCad: async (files, onProgress) => {
+    try {
+      const result = await loadCadFiles(files, onProgress)
+      if (uploaded) chassis.remove(uploaded)
+      uploaded = result.group
+      chassis.add(uploaded)
+      robot.root.visible = false
+      frameRobot()
+      terminal.line(
+        `cad: ${result.name} — ${result.triangles.toLocaleString()} triangles, ${result.size.x.toFixed(2)} × ${result.size.z.toFixed(2)} × ${result.size.y.toFixed(2)} m`,
+        'info',
+      )
+      for (const note of result.notes) terminal.line(`cad: ${note}`, 'info')
+      return `${result.name} — ${result.triangles.toLocaleString()} triangles · ${result.size.x.toFixed(2)} × ${result.size.z.toFixed(2)} × ${result.size.y.toFixed(2)} m, scaled to a 0.95 m footprint`
+    } catch (error) {
+      // never leave an empty chassis behind: the kitbot takes over and the terminal says why
+      if (uploaded) {
+        chassis.remove(uploaded)
+        uploaded = null
+      }
+      robot.root.visible = true
+      const reason = (error as Error).message
+      terminal.line(`cad: ${reason} Showing the kitbot stand-in instead, so clearance and jam verdicts do not describe your robot.`, 'info')
+      throw error
+    }
   },
   onKitbot: () => {
     if (uploaded) {
