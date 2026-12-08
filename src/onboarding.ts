@@ -1,7 +1,14 @@
+import type { CadProgress } from './cad'
+
 export interface OnboardingHandlers {
   /** Concatenated source of the uploaded files; returns how many motors were parsed. */
   onCode: (source: string, label: string) => number
-  onCad: (file: File) => Promise<void>
+  /**
+   * The whole CAD selection: a .glb on its own, or a .gltf together with the .bin and
+   * textures it names. Resolves to a one-line summary for the note next to the step.
+   * Rejects with a plain sentence; the caller has already put the kitbot back in shot.
+   */
+  onCad: (files: File[], onProgress: (progress: CadProgress) => void) => Promise<string>
   onKitbot: () => void
   onReady: () => void
 }
@@ -44,6 +51,29 @@ const STYLE = `
   background: #0e1218;
 }
 .ob-step[data-done="true"] { border-color: #1f4d2b; }
+.ob-step[data-drop="true"] { border-color: #58a6ff; background: #101823; }
+.ob-progress {
+  height: 4px;
+  margin-top: 9px;
+  border-radius: 2px;
+  background: #141a23;
+  overflow: hidden;
+}
+.ob-progress[hidden] { display: none; }
+.ob-progress i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #2f5f92, #58a6ff, #2f5f92);
+  background-size: 200% 100%;
+  animation: ob-sheen 1.1s linear infinite;
+  transition: width 160ms ease-out;
+}
+@keyframes ob-sheen {
+  from { background-position: 0 0; }
+  to { background-position: -200% 0; }
+}
 .ob-step-head { display: flex; align-items: center; gap: 9px; }
 .ob-step-head h3 { margin: 0; font-size: 12px; font-weight: 600; }
 .ob-num {
@@ -201,14 +231,16 @@ export function mountOnboarding(handlers: OnboardingHandlers): { open: () => voi
           <h3>Your robot CAD</h3>
           <span class="ob-state" id="ob-cad-state">waiting</span>
         </div>
-        <p class="ob-help">Drop in a glTF or GLB export of your robot. Onshape, Fusion and FreeCAD all export
-           glTF; STEP is not read directly. It is scaled to a 0.95 m footprint and stood on the carpet.</p>
+        <p class="ob-help">Drag the whole export in, or pick every file it wrote: the <code>.gltf</code> plus its
+           <code>.bin</code> and textures, or a single <code>.glb</code> (Draco-compressed is fine). Fusion, Onshape and
+           Blender all write glTF; STEP is not read directly. It is scaled to a 0.95 m footprint and stood on the carpet.</p>
         <div class="ob-actions">
-          <label class="ob-btn primary">Choose CAD file
-            <input id="ob-cad" type="file" accept=".glb,.gltf" hidden />
+          <label class="ob-btn primary">Choose CAD files
+            <input id="ob-cad" type="file" accept=".glb,.gltf,.bin,.png,.jpg,.jpeg,.webp" multiple hidden />
           </label>
           <button class="ob-btn warn" id="ob-kitbot" type="button">I don't have CAD yet — use kitbot CAD</button>
         </div>
+        <div class="ob-progress" id="ob-cad-progress" hidden><i></i></div>
         <div class="ob-warn" id="ob-warn" hidden>
           <strong>Nothing is guaranteed to behave the same way.</strong>
           <p>The kitbot is a generic stand-in chassis. Your mechanism layout, mass and clearances will not
@@ -286,26 +318,64 @@ export function mountOnboarding(handlers: OnboardingHandlers): { open: () => voi
   $<HTMLInputElement>('ob-dir').addEventListener('change', isCode)
   $<HTMLInputElement>('ob-files').addEventListener('change', isCode)
 
-  $<HTMLInputElement>('ob-cad').addEventListener('change', (event) => {
-    const input = event.target as HTMLInputElement
-    const file = input.files?.[0]
-    if (!file) return
+  const progress = $<HTMLDivElement>('ob-cad-progress')
+  const progressBar = progress.querySelector('i') as HTMLElement
+
+  const runCad = (files: File[]): void => {
+    if (files.length === 0) return
     cadNote.className = 'ob-note'
-    cadNote.textContent = `reading ${file.name}…`
+    cadNote.textContent = files.length === 1 ? `reading ${files[0].name}…` : `reading ${files.length} files…`
+    progress.hidden = false
+    progressBar.style.width = '4%'
     warn.hidden = true
     void handlers
-      .onCad(file)
-      .then(() => {
+      .onCad(files, (step) => {
+        cadNote.textContent = step.message
+        progressBar.style.width = `${Math.max(4, Math.round(step.ratio * 100))}%`
+      })
+      .then((summary) => {
         cadDone = true
         cadStep.dataset.done = 'true'
         cadState.textContent = 'loaded'
-        cadNote.textContent = `${file.name} — scaled to a 0.95 m footprint`
+        cadNote.textContent = summary
         refresh()
       })
       .catch((error: unknown) => {
+        // the scene already shows the kitbot again, so this can simply explain why
         cadNote.className = 'ob-note bad'
         cadNote.textContent = (error as Error).message
+        cadDone = true
+        cadStep.dataset.done = 'true'
+        cadState.textContent = 'kitbot'
+        warn.hidden = false
+        refresh()
       })
+      .finally(() => {
+        progress.hidden = true
+      })
+  }
+
+  $<HTMLInputElement>('ob-cad').addEventListener('change', (event) => {
+    const input = event.target as HTMLInputElement
+    runCad(input.files ? [...input.files] : [])
+    // let the same files be picked again after a failure
+    input.value = ''
+  })
+
+  // the whole step is a drop target, so a split export can be dragged in as one gesture
+  cadStep.addEventListener('dragover', (event) => {
+    event.preventDefault()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+    cadStep.dataset.drop = 'true'
+  })
+  cadStep.addEventListener('dragleave', () => {
+    delete cadStep.dataset.drop
+  })
+  cadStep.addEventListener('drop', (event) => {
+    event.preventDefault()
+    delete cadStep.dataset.drop
+    const dropped = event.dataTransfer?.files
+    if (dropped && dropped.length > 0) runCad([...dropped])
   })
 
   $<HTMLButtonElement>('ob-kitbot').addEventListener('click', () => {
