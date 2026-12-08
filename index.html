@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://raw.githubusercontent.com data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://raw.githubusercontent.com data: blob:; worker-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>FRC Digital Twin — REBUILT (2026)</title>
@@ -62,7 +62,7 @@
         <kbd>B</kbd> blueprint · <kbd>R</kbd> reset
       </div>
       <div class="muted">
-        drag orbit · right-drag pan · wheel zoom · <kbd>F</kbd> re-frame ·
+        drag or one finger orbit · two fingers pan · pinch or wheel zoom · double-tap / <kbd>F</kbd> re-frame ·
         controller buttons follow your code
       </div>
     </footer>
