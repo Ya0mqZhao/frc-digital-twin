@@ -29,7 +29,7 @@ npm run build    # static output in dist/
 
 Controls are the team's own: plug in a standard-mapping Xbox pad and the buttons do what your code's bindings say. Driving is the left stick (or `WASD`). Without bindings — or on a laptop with no pad — the harness keys work as overrides: `SPACE` shooter · `E` indexer/intake · `Q` climb · `J` jam the shooter · `B` blueprint · `R` reset.
 
-The camera is free: drag to orbit, right-drag (or two fingers) to pan anywhere across the field, wheel or pinch to zoom from inside the robot out to the whole arena. A double-click or `F` re-frames the robot, and clicking a motor row re-centres on that part without moving you inside the model.
+The camera is free: drag (or one finger) to orbit, right-drag (or two fingers) to pan anywhere across the field, wheel or pinch to zoom from inside the robot out to the whole arena. A double-click, a double-tap or `F` re-frames the robot, and clicking a motor row re-centres on that part without moving you inside the model.
 
 ## How it loads robot code
 
@@ -45,9 +45,12 @@ follow control flow or evaluate arbitrary expressions — anything it cannot see
 
 Setup asks for two things: your code folder and a robot. Code is filtered to `.java`, `.kt`, `.kts`, `.scala`
 and capped at 400 files / 2 MB each / 12 MB total, so pointing it at a whole project does not hang the tab.
-CAD is glTF or GLB, capped at 160 MB and 4 million triangles, scaled to a 0.95 m footprint and grounded on the carpet.
-A .gltf that embeds its buffers loads as-is; one that keeps geometry in a sibling `.bin` is reported by file name,
-since only one file is picked — re-export it as a single `.glb`. STEP and Draco compression are not read.
+CAD is glTF or GLB, scaled to a 0.95 m footprint and grounded on the carpet. Pick or drag the whole export at once —
+a single `.glb`, or a `.gltf` with the `.bin` and textures it names, which are resolved inside the tab and never fetched
+from the network. Draco-compressed `.glb` loads, decoded in a worker; KTX2/Basis textures and STEP are not read.
+A heavy assembly is read a chunk at a time behind a progress bar so the page stays usable, and one past the triangle cap
+is refused with a plain error rather than silently decimated. Every cap is in `CAD_LIMITS` in `src/cad.ts`. If a load
+fails for any reason the kitbot takes its place and the terminal says why, so the field is never left empty.
 No kitbot CAD yet? The kitbot stand-in is offered with a warning, because clearance and jam verdicts then
 describe a generic chassis, not yours.
 
